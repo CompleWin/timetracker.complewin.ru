@@ -105,8 +105,11 @@ function publicTags(
     `<meta property="og:locale" content="${locale === "ru" ? "ru_RU" : "en_US"}">`,
   ];
   if (page.landing) {
+    const imageUrl = attribute(`${origin}/og-image/og-${locale}.png`);
     head.push(
-      `<meta property="og:image" content="${attribute(`${origin}/og-image/og-${locale}.png`)}">`,
+      `<meta property="og:image" content="${imageUrl}">`,
+      '<meta name="twitter:card" content="summary_large_image">',
+      `<meta name="twitter:image" content="${imageUrl}">`,
       `<link rel="alternate" hreflang="ru" href="${attribute(origin + "/ru")}">`,
       `<link rel="alternate" hreflang="en" href="${attribute(origin + "/en")}">`,
       `<link rel="alternate" hreflang="x-default" href="${attribute(origin + "/")}">`,

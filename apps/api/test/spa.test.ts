@@ -9,6 +9,13 @@ const APP_NAME = "SimpleTimeTracker";
 const PUBLIC_PATHS = ["/", "/ru", "/en", "/privacy", "/terms"];
 const PRIVATE_PATHS = ["/login", "/tasks", "/tasks/123", "/archive", "/settings"];
 const BODY = /<body(?:\s[^>]*)?>[\s\S]*?<\/body>/i;
+const LANDING_IMAGES = [
+  { path: "/ru", header: "en-US", image: "og-ru.png" },
+  { path: "/en", header: "ru-RU", image: "og-en.png" },
+  { path: "/", header: "ru-RU", image: "og-ru.png" },
+  { path: "/", header: "en-US", image: "og-en.png" },
+  { path: "/", header: undefined, image: "og-en.png" },
+];
 
 const landing = {
   ru: {
@@ -294,17 +301,26 @@ describe("страница SPA", () => {
     expectApiError(response, "not_found");
   });
 
-  it.each([
-    { path: "/ru", header: "en-US", image: "og-ru.png" },
-    { path: "/en", header: "ru-RU", image: "og-en.png" },
-    { path: "/", header: "ru-RU", image: "og-ru.png" },
-    { path: "/", header: "en-US", image: "og-en.png" },
-    { path: "/", header: undefined, image: "og-en.png" },
-  ])("23. $path с Accept-Language $header указывает на $image", async ({ path, header, image }) => {
-    const { head } = await readPage(await getPage(path, header));
+  it.each(LANDING_IMAGES)(
+    "23. $path с Accept-Language $header указывает на $image",
+    async ({ path, header, image }) => {
+      const { head } = await readPage(await getPage(path, header));
 
-    expect(head.openGraph).toMatchObject({ "og:image": `${ORIGIN}/og-image/${image}` });
-  });
+      expect(head.openGraph).toMatchObject({ "og:image": `${ORIGIN}/og-image/${image}` });
+    },
+  );
+
+  it.each(LANDING_IMAGES)(
+    "1. $path с Accept-Language $header задаёт большую карточку с изображением Open Graph",
+    async ({ path, header }) => {
+      const { head } = await readPage(await getPage(path, header));
+
+      expect(head.meta).toMatchObject({
+        "twitter:card": "summary_large_image",
+        "twitter:image": head.openGraph["og:image"],
+      });
+    },
+  );
 
   it.each(["/privacy", "/terms"])("23. на %s нет og:image", async (path) => {
     const { head } = await readPage(await getPage(path));
