@@ -7,6 +7,7 @@ import { chooseRadio, expectInSection, group, heading, link, textOf } from "./he
 
 const OPTIONS = ["5", "10", "15", "20"];
 const GAP_HINT = "Пустое время между сессиями от 20 минут, его можно заполнить в один клик";
+const OFFLINE_TEXT = "Нет соединения. Данные обновятся, когда сеть вернётся.";
 const LABELS = {
   ru: {
     title: "Трекер",
@@ -114,7 +115,9 @@ for (const locale of ["ru", "en"] as const) {
 
     if (locale === "ru") {
       await context.setOffline(true);
-      await expect(textOf(page, "Нет соединения")).toBeVisible();
+      const offlineBanner = page.getByRole("status").filter({ hasText: OFFLINE_TEXT });
+      await expect(offlineBanner).toBeVisible();
+      await expect(offlineBanner).toHaveText(OFFLINE_TEXT);
       await expectDisabled(options);
       await expectSelected(options, "5");
       await context.setOffline(false);
