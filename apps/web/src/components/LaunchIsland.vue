@@ -3,7 +3,6 @@ import { Search } from "@lucide/vue";
 import type { Project, SessionWithTask, Task } from "@stt/shared";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { isOnline } from "../connection.ts";
 import { usePickerResize } from "../picker-resize.ts";
 import { sessionsByTask } from "../timers.ts";
 import PickerResizeHandle from "./PickerResizeHandle.vue";
@@ -61,9 +60,6 @@ watch(pickerOpen, (open) => {
     stopListening();
   }
 });
-watch(isOnline, (online) => {
-  if (!online) pickerOpen.value = false;
-});
 
 onMounted(() => document.addEventListener("keydown", openOnShortcut));
 onBeforeUnmount(() => {
@@ -84,7 +80,7 @@ async function closeThen(action: () => void): Promise<void> {
 
 function openOnShortcut(event: KeyboardEvent): void {
   if (event.code !== "KeyN" || event.ctrlKey || event.altKey || event.metaKey) return;
-  if (pickerOpen.value || !isOnline.value || isTyping(event.target) || hasOpenDialog()) return;
+  if (pickerOpen.value || isTyping(event.target) || hasOpenDialog()) return;
   event.preventDefault();
   pickerOpen.value = true;
 }
@@ -135,7 +131,7 @@ function stopListening(): void {
           ref="trigger"
           type="button"
           :aria-expanded="pickerOpen"
-          :disabled="!isOnline || pickerOpen"
+          :disabled="pickerOpen"
           class="flex h-[52px] min-w-0 flex-[1_1_260px] cursor-pointer items-center gap-3 rounded-full border border-line-strong bg-transparent pr-3 pl-4 text-left transition-colors duration-150 hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
           @click="pickerOpen = true"
         >
@@ -145,11 +141,7 @@ function stopListening(): void {
           </span>
           <AppKbd>N</AppKbd>
         </button>
-        <AppButton
-          variant="quiet-accent"
-          :disabled="!isOnline || pickerOpen"
-          @click="emit('addManually')"
-        >
+        <AppButton variant="quiet-accent" :disabled="pickerOpen" @click="emit('addManually')">
           {{ t("launch.addManually") }}
         </AppButton>
       </div>

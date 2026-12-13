@@ -21,10 +21,20 @@ import TaskNotion from "../components/TaskNotion.vue";
 import TaskOverview from "../components/TaskOverview.vue";
 import TaskSessions from "../components/TaskSessions.vue";
 import AppButton from "../components/ui/AppButton.vue";
+import AppFormError from "../components/ui/AppFormError.vue";
 import AppIsland from "../components/ui/AppIsland.vue";
 import AppSkeleton from "../components/ui/AppSkeleton.vue";
+import { isOnline } from "../connection.ts";
 import { startedIn } from "../day-sessions.ts";
+import {
+  projectActiveSessions,
+  projectPeriodSessions,
+  projectTask,
+  projectTaskSessions,
+} from "../offline/projection.ts";
+import { isLocalId, StorageWriteError } from "../offline/types.ts";
 import { serverNowMs, useServerNow } from "../server-clock.ts";
+import { useOfflineStore } from "../stores/offline.ts";
 import { useSessionStore } from "../stores/session.ts";
 import { changeTimer } from "../timers.ts";
 
@@ -49,7 +59,8 @@ const props = defineProps<{ id: string }>();
 const { t } = useI18n();
 const router = useRouter();
 const account = useSessionStore();
-const data = ref<TaskPageData | null>(null);
+const offline = useOfflineStore();
+const serverData = ref<TaskPageData | null>(null);
 const dialog = ref<OpenDialog | null>(null);
 const now = useServerNow();
 let latestLoad = 0;
@@ -58,10 +69,33 @@ const timeZone = computed(() => account.user?.timezone ?? null);
 const currentMinute = computed(() => Math.floor(now.value / MS_PER_MINUTE));
 const days = computed(() => periodOf(currentMinute.value * MS_PER_MINUTE));
 
-const task = computed(() => data.value?.task ?? null);
-const project = computed(() => data.value?.project ?? null);
-const sessions = computed(() => data.value?.sessions ?? []);
-const periodSessions = computed(() => data.value?.periodSessions ?? []);
+const project = computed(() => serverData.value?.project ?? null);
+const sessions = computed(() =>
+  serverData.value === null
+    ? []
+    : projectTaskSessions(serverData.value.sessions, offline.records, props.id, now.value),
+);
+const task = computed(() =>
+  serverData.value === null
+    ? null
+    : projectTask(serverData.value.task, serverData.value.sessions, offline.records, now.value),
+);
+const periodSessions = computed(() => {
+  if (serverData.value === null) return [];
+  const period = days.value;
+  const fromMs = Date.parse(period[0]?.from ?? new Date(now.value).toISOString());
+  const toMs = Date.parse(period[period.length - 1]?.to ?? new Date(now.value).toISOString());
+  const tasksMap = new Map([[serverData.value.task.id, serverData.value.task]]);
+  return projectPeriodSessions(
+    serverData.value.periodSessions,
+    offline.records,
+    tasksMap,
+    fromMs,
+    toMs,
+    now.value,
+    props.id,
+  );
+});
 
 const taskArchived = computed(() => task.value?.archived === true);
 const projectArchived = computed(() => project.value?.archived === true);
@@ -81,9 +115,34 @@ const sessionTask = computed(() =>
     : { id: task.value.id, title: task.value.title, project: project.value },
 );
 
-watch(() => props.id, load, { immediate: true });
+watch(
+  () => props.id,
+  () => {
+    hydrateFromSnapshot();
+    void load();
+  },
+  { immediate: true },
+);
 watch(timeZone, load);
+watch(
+  () => offline.syncVersion,
+  () => {
+    if (isOnline.value && account.user !== null) void load();
+  },
+);
 useAutoRefresh(load);
+
+function hydrateFromSnapshot(): void {
+  const detail = offline.snapshot?.taskDetails[props.id];
+  if (detail !== undefined) {
+    serverData.value = {
+      task: detail.task,
+      project: detail.project,
+      sessions: detail.sessions,
+      periodSessions: detail.periodSessions,
+    };
+  }
+}
 
 function periodOf(epochMs: number) {
   return lastDays(new Date(epochMs).toISOString(), timeZone.value, PERIOD_DAYS);
@@ -93,8 +152,23 @@ async function load(): Promise<void> {
   const loadNumber = ++latestLoad;
   try {
     const loaded = await fetchPageData(props.id);
-    if (loadNumber === latestLoad) data.value = loaded;
+    if (loadNumber !== latestLoad) return;
+    serverData.value = loaded;
+    if (account.user !== null) {
+      offline.saveTaskDetail(
+        account.user,
+        loaded.task,
+        loaded.project,
+        loaded.sessions,
+        loaded.periodSessions,
+      );
+    }
   } catch (error) {
+    if (error instanceof api.NetworkError) return;
+    if (error instanceof api.HttpError && error.status === 401) {
+      offline.pauseForUnauthorized();
+      return;
+    }
     if (!(error instanceof api.HttpError && error.status === NOT_FOUND_STATUS)) throw error;
     await router.replace("/");
   }
@@ -121,15 +195,59 @@ async function fetchPageData(id: string): Promise<TaskPageData> {
 
 async function changeAndReload(change: () => Promise<unknown>): Promise<void> {
   await change();
-  await load();
+  if (isOnline.value) await load();
 }
 
-function startTimer(): Promise<void> {
-  return changeAndReload(() => changeTimer(() => api.startTimer(props.id)));
+function activeTimersCount(): number {
+  const serverActive = offline.snapshot?.activeSessions ?? [];
+  return projectActiveSessions(serverActive, offline.records, offline.tasksById, now.value).length;
 }
 
-function stopTimer(): Promise<void> {
-  return changeAndReload(() => changeTimer(() => api.stopTimer(props.id)));
+async function startTimer(): Promise<void> {
+  const currentTask = task.value;
+  if (currentTask === null) return;
+  const startedAt = new Date(serverNowMs()).toISOString();
+  if (!isOnline.value) {
+    await runStorageAction(() => offline.enqueueStart(currentTask, startedAt, activeTimersCount()));
+    return;
+  }
+  try {
+    await changeTimer(() => api.startTimer(props.id));
+    await load();
+  } catch (error) {
+    if (!(error instanceof api.NetworkError)) throw error;
+    await runStorageAction(() => offline.enqueueStart(currentTask, startedAt, activeTimersCount()));
+  }
+}
+
+async function stopTimer(): Promise<void> {
+  const currentTask = task.value;
+  const currentRunning = running.value;
+  if (currentTask === null || currentRunning === undefined) return;
+  const stoppedAt = new Date(serverNowMs()).toISOString();
+  if (!isOnline.value || isLocalId(currentRunning.id)) {
+    await runStorageAction(() => offline.enqueueStop(currentRunning, currentTask, stoppedAt));
+    return;
+  }
+  try {
+    await changeTimer(() => api.stopTimer(props.id));
+    await load();
+  } catch (error) {
+    if (!(error instanceof api.NetworkError)) throw error;
+    await runStorageAction(() => offline.enqueueStop(currentRunning, currentTask, stoppedAt));
+  }
+}
+
+async function runStorageAction(action: () => Promise<unknown>): Promise<void> {
+  try {
+    await action();
+  } catch (error) {
+    if (error instanceof StorageWriteError) {
+      offline.reportStorageError();
+      return;
+    }
+    throw error;
+  }
 }
 
 function setArchived(archived: boolean): Promise<void> {
@@ -147,7 +265,7 @@ async function editTask(): Promise<void> {
 
 async function onSaved(): Promise<void> {
   dialog.value = null;
-  await load();
+  if (isOnline.value) await load();
 }
 
 async function onDeleted(): Promise<void> {
@@ -164,6 +282,14 @@ async function onDeleted(): Promise<void> {
     <ChevronLeft :size="17" aria-hidden="true" />
     {{ t("header.tracker") }}
   </RouterLink>
+  <AppFormError
+    v-if="offline.storageError"
+    dismissible
+    :dismiss-label="t('dialog.close')"
+    @dismiss="offline.dismissStorageError"
+  >
+    {{ t("offline.storageError") }}
+  </AppFormError>
   <AppIsland v-if="task === null">
     <AppSkeleton />
   </AppIsland>
@@ -182,6 +308,7 @@ async function onDeleted(): Promise<void> {
             variant="outline-primary"
             size="sm"
             class="bg-surface-island"
+            :disabled="!isOnline"
             @click="setArchived(false)"
           >
             {{ t("archive.restore") }}
@@ -225,6 +352,7 @@ async function onDeleted(): Promise<void> {
       v-if="dialog?.kind === 'session'"
       :task="sessionTask"
       :session="dialog.session"
+      :known-sessions="sessions"
       :time-zone
       @close="dialog = null"
       @saved="onSaved"

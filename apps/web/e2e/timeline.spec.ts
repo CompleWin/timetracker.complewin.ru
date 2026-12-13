@@ -242,7 +242,7 @@ test("STT-37. крестик скрывает один пропуск до из�
 
   await context.setOffline(true);
   await expect(hideGap).toBeDisabled();
-  await expect(targetGap).toBeDisabled();
+  await expect(targetGap).toBeEnabled();
   await context.setOffline(false);
 
   const saved = page.waitForResponse(

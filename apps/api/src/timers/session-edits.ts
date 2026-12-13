@@ -1,13 +1,13 @@
 import type { Session, UpdateSessionBody } from "@stt/shared";
 import { and, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { timeEntries } from "../db/schema.ts";
+import { timeEntries, timerRuns } from "../db/schema.ts";
 import { notFound, overlap, validationError, type FieldErrors } from "../http/errors.ts";
 import { enqueueTasks } from "../sync/outbox.ts";
 import { requireActiveTask } from "../tasks/tasks.ts";
 import { mergeNeighbours } from "./session-merge.ts";
 import { sessionChanged } from "./timers.ts";
-import { liveEntries, ownEntry, requireEntry, stoppedAt } from "./time-entries.ts";
+import { liveEntries, ownEntry, requireEntry, stoppedAt, toSession } from "./time-entries.ts";
 
 export type ManualSession = {
   startedAt: string;
@@ -41,7 +41,7 @@ export async function addSession(
   await ensureNoOverlap(db, taskId, times);
   const [row] = await db
     .insert(timeEntries)
-    .values({ id: crypto.randomUUID(), userId, taskId, ...times, note })
+    .values({ id: crypto.randomUUID(), userId, taskId, ...times, note, runId: null })
     .returning();
   if (row === undefined) throw new Error(`Session of task ${taskId} was not added`);
   return sessionChanged(db, await mergeNeighbours(db, row, now), now);
@@ -51,24 +51,63 @@ export async function updateSession(
   db: Database,
   userId: string,
   id: string,
-  { note, startedAt, endedAt }: UpdateSessionBody,
+  { note, startedAt, endedAt, fieldEditedAt }: UpdateSessionBody,
   now: Date,
 ): Promise<Session> {
   const current = await requireEntry(db, userId, id);
-  const changes = { startedAt: optionalDate(startedAt), endedAt: optionalDate(endedAt) };
-  const times = {
-    startedAt: changes.startedAt ?? current.startedAt,
-    endedAt: changes.endedAt ?? current.endedAt,
+  const startedAtStamp = fieldStamp(fieldEditedAt?.startedAt, now);
+  const endedAtStamp = fieldStamp(fieldEditedAt?.endedAt, now);
+  const noteStamp = fieldStamp(fieldEditedAt?.note, now);
+
+  const nextStartedAt =
+    startedAt !== undefined && winsLww(current.startedAtEditedAt, startedAtStamp)
+      ? new Date(startedAt)
+      : undefined;
+  const nextEndedAt =
+    endedAt !== undefined && winsLww(current.endedAtEditedAt, endedAtStamp)
+      ? new Date(endedAt)
+      : undefined;
+  const nextNote =
+    note !== undefined && winsLww(current.noteEditedAt, noteStamp) ? note : undefined;
+
+  if (nextStartedAt === undefined && nextEndedAt === undefined && nextNote === undefined) {
+    return toSession(current, now);
+  }
+
+  const changes: TimeChanges = { startedAt: nextStartedAt, endedAt: nextEndedAt };
+  const times: SessionTimes = {
+    startedAt: nextStartedAt ?? current.startedAt,
+    endedAt: nextEndedAt ?? current.endedAt,
   };
   ensureValidTimes(times, changes, now);
   await ensureNoOverlap(db, current.taskId, times, id);
+
   const [row] = await db
     .update(timeEntries)
-    .set({ ...changes, note })
+    .set({
+      ...(nextStartedAt !== undefined && {
+        startedAt: nextStartedAt,
+        startedAtEditedAt: startedAtStamp,
+      }),
+      ...(nextEndedAt !== undefined && {
+        endedAt: nextEndedAt,
+        endedAtEditedAt: endedAtStamp,
+      }),
+      ...(nextNote !== undefined && {
+        note: nextNote,
+        noteEditedAt: noteStamp,
+      }),
+    })
     .where(ownEntry(userId, id))
     .returning();
   if (row === undefined) throw notFound();
-  const timesChanged = startedAt !== undefined || endedAt !== undefined;
+  if (nextEndedAt !== undefined) {
+    await db
+      .update(timerRuns)
+      .set({ stoppedAt: nextEndedAt })
+      .where(and(eq(timerRuns.entryId, id), isNull(timerRuns.stoppedAt)));
+  }
+  const timesChanged = nextStartedAt !== undefined || nextEndedAt !== undefined;
   return sessionChanged(db, timesChanged ? await mergeNeighbours(db, row, now) : row, now);
 }
 
@@ -104,7 +143,7 @@ function timeErrors(
   return errors;
 }
 
-async function ensureNoOverlap(
+export async function ensureNoOverlap(
   db: Database,
   taskId: string,
   { startedAt, endedAt }: SessionTimes,
@@ -130,6 +169,10 @@ function isAfter(time: Date | undefined, now: Date): boolean {
   return time !== undefined && time > now;
 }
 
-function optionalDate(iso: string | undefined): Date | undefined {
-  return iso === undefined ? undefined : new Date(iso);
+function fieldStamp(iso: string | undefined, now: Date): Date {
+  return iso === undefined ? now : new Date(iso);
+}
+
+function winsLww(current: Date | null, incoming: Date): boolean {
+  return current === null || incoming.getTime() >= current.getTime();
 }

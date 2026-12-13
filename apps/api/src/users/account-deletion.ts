@@ -3,6 +3,7 @@ import { database, type Database } from "../db/client.ts";
 import {
   deletedNotionPages,
   hiddenGaps,
+  idempotencyKeys,
   notionConnections,
   notionDatabases,
   notionOauthStates,
@@ -11,6 +12,7 @@ import {
   syncOutbox,
   tasks,
   timeEntries,
+  timerRuns,
   users,
 } from "../db/schema.ts";
 import type { Bindings } from "../env.ts";
@@ -35,6 +37,8 @@ async function deleteUserRows(db: Database, userId: string): Promise<void> {
   await db.batch([
     db.delete(deletedNotionPages).where(eq(deletedNotionPages.userId, userId)),
     db.delete(hiddenGaps).where(eq(hiddenGaps.userId, userId)),
+    db.delete(idempotencyKeys).where(eq(idempotencyKeys.userId, userId)),
+    db.delete(timerRuns).where(eq(timerRuns.userId, userId)),
     db.delete(timeEntries).where(eq(timeEntries.userId, userId)),
     db.delete(syncOutbox).where(eq(syncOutbox.userId, userId)),
     db.delete(tasks).where(eq(tasks.userId, userId)),

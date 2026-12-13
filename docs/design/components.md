@@ -145,9 +145,13 @@
 - **`NotionMark`**: логотип Notion `fill-current text-fg-subtle`, 15 px, в заголовке задачи 20 px, `flex-none` справа от названия через `gap-1.5`. `role="img"`, `aria-label` и `title` из спецификации. Внутри кнопки с `aria-label` не меняет её имя.
 - **`AppKbd`**: `inline-flex items-center rounded-[6px] border border-line-strong bg-surface-island px-1.5 font-code text-meta text-fg-subtle`, `aria-hidden="true"`.
 
-## Плашка "Нет соединения"
+## Плашка статуса
 
-Пока нет сети, под шапкой стоит тёмная плашка `AppBanner`: `bg-surface-inverse px-4 py-3 text-small text-fg-inverse md:px-8`, иконка `wifi-off` 15 px слева через `gap-2`, роль `status`.
+Под шапкой стоит тёмная плашка `AppBanner` с ролью `status`: `bg-surface-inverse px-4 py-3 text-small text-fg-inverse md:px-8`, иконка 15 px слева через `gap-2`. Иконки состояний: `wifi-off` при отсутствии сети, `refresh-cw` при отправке и временном сбое, `circle-alert` при отклонённых изменениях. Если требуется действие (например кнопка "Посмотреть"), справа в строке размещается пилюля на тёмном фоне: `rounded-full border border-white/40 px-3.5 py-1 text-small font-semibold text-fg-inverse hover:bg-white/15` с переносом на ширине 390 px без горизонтальной прокрутки.
+
+## Диалог "Неотправленные изменения"
+
+Собирается на `AppModal` (`wide`). Каждая отклонённая запись лежит во вложенной панели (`rounded-panel border border-line bg-surface-muted p-4`): строка с названием задачи, датой и интервалом (`font-code`), заметка при наличии, причина отказа текстом `text-small text-danger-ink` и ряд кнопок с `flex-wrap gap-2`: "Исправить" (`outline-primary`, `sm`), "Повторить" (`outline-gray`, `sm`) и "Отменить изменение" (`ghost-danger`, `sm`). Подтверждение отмены использует `AppConfirmDialog`.
 
 ## Пустое состояние и загрузка
 
@@ -183,6 +187,7 @@ Lucide, `viewBox 0 0 24 24`, штрих 2, скругления `round`. 15 px �
 | сохранено, текущий раздел                        | `check`                                       |
 | флажок выбран частично                           | `minus`                                       |
 | нет соединения                                   | `wifi-off`                                    |
+| неотправленные изменения / предупреждение        | `circle-alert`                                |
 | клавиши в подвале панели                         | `arrow-up`, `arrow-down`                      |
 | изменить размер панели                           | `move-vertical`                               |
 

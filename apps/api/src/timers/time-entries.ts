@@ -1,7 +1,7 @@
 import { elapsedSec, type Session } from "@stt/shared";
 import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { tasks, timeEntries } from "../db/schema.ts";
+import { tasks, timeEntries, timerRuns } from "../db/schema.ts";
 import { notFound } from "../http/errors.ts";
 
 export type TimeEntryRow = typeof timeEntries.$inferSelect;
@@ -24,6 +24,7 @@ export function toSession(row: TimeEntryRow, now: Date): Session {
     endedAt: row.endedAt?.toISOString() ?? null,
     durationSec: elapsedSec(row.startedAt.toISOString(), (row.endedAt ?? now).getTime()),
     note: row.note,
+    runId: row.runId,
   };
 }
 
@@ -45,12 +46,31 @@ export function stoppedAt(now: Date): SQL {
   return sql`max(${timeEntries.startedAt}, ${now.getTime()})`;
 }
 
-export function stopRunningEntries(db: Database, condition: SQL | undefined, now: Date) {
-  return db
+export async function stopRunningEntries(
+  db: Database,
+  condition: SQL | undefined,
+  now: Date,
+): Promise<TimeEntryRow[]> {
+  const rows = await db
     .update(timeEntries)
     .set({ endedAt: stoppedAt(now) })
     .where(and(condition, isNull(timeEntries.endedAt)))
     .returning();
+  if (rows.length > 0) {
+    await db
+      .update(timerRuns)
+      .set({ stoppedAt: sql`max(${timerRuns.startedAt}, ${now.getTime()})` })
+      .where(
+        and(
+          inArray(
+            timerRuns.entryId,
+            rows.map(({ id }) => id),
+          ),
+          isNull(timerRuns.stoppedAt),
+        ),
+      );
+  }
+  return rows;
 }
 
 export function stopTaskEntries(db: Database, userId: string, taskId: string, now: Date) {

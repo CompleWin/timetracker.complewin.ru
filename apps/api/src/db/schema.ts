@@ -214,6 +214,10 @@ export const timeEntries = sqliteTable(
     startedAt: timestamp("started_at").notNull(),
     endedAt: timestamp("ended_at"),
     note: text("note").notNull().default(""),
+    runId: text("run_id"),
+    startedAtEditedAt: timestamp("started_at_edited_at"),
+    endedAtEditedAt: timestamp("ended_at_edited_at"),
+    noteEditedAt: timestamp("note_edited_at"),
     deletedAt: timestamp("deleted_at"),
     notionBlockId: text("notion_block_id"),
     notionLine: text("notion_line"),
@@ -224,6 +228,43 @@ export const timeEntries = sqliteTable(
     index("time_entries_task_started_idx").on(table.taskId, table.startedAt),
     uniqueIndex("time_entries_running_task_idx").on(table.taskId).where(isNull(table.endedAt)),
   ],
+);
+
+export const timerRuns = sqliteTable(
+  "timer_runs",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    entryId: text("entry_id")
+      .notNull()
+      .references(() => timeEntries.id, { onDelete: "cascade" }),
+    startedAt: timestamp("started_at").notNull(),
+    stoppedAt: timestamp("stopped_at"),
+    seq: integer("seq").notNull().default(0),
+  },
+  (table) => [
+    index("timer_runs_entry_seq_idx").on(table.entryId, table.seq),
+    index("timer_runs_user_id_idx").on(table.userId),
+  ],
+);
+
+export const idempotencyKeys = sqliteTable(
+  "idempotency_keys",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    status: integer("status").notNull(),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.key] })],
 );
 
 export const syncOutbox = sqliteTable(

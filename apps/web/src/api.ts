@@ -31,6 +31,8 @@ import {
   type Project,
   type Session,
   type SessionWithTask,
+  type StartTimerBody,
+  type StopSessionBody,
   type SyncStatus,
   type Task,
   type UpdateMeBody,
@@ -45,6 +47,8 @@ import { markOffline, markOnline } from "./connection.ts";
 import { rememberServerNow } from "./server-clock.ts";
 
 const SERVER_NOW_HEADER = "X-Server-Now";
+const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+const RETRY_AFTER_HEADER = "Retry-After";
 
 const healthResponse = z.object({
   env: z.string(),
@@ -79,10 +83,15 @@ export class HttpError extends Error {
     readonly code: string | undefined,
     readonly fields: string[] = [],
     readonly propertyName?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(`Request failed with status ${status}`);
   }
 }
+
+export type RequestOptions = {
+  idempotencyKey?: string;
+};
 
 export class NetworkError extends Error {
   constructor(cause: unknown) {
@@ -176,13 +185,22 @@ export async function fetchTaskSessions(taskId: string): Promise<Session[]> {
   return sessionsResponse.parse(await request("GET", path)).sessions;
 }
 
-export async function createSession(taskId: string, body: CreateSessionBody): Promise<Session> {
+export async function createSession(
+  taskId: string,
+  body: CreateSessionBody,
+  options?: RequestOptions,
+): Promise<Session> {
   const path = `/api/tasks/${taskId}/sessions`;
-  return sessionResponse.parse(await request("POST", path, body)).session;
+  return sessionResponse.parse(await request("POST", path, body, options)).session;
 }
 
-export async function updateSession(id: string, body: UpdateSessionBody): Promise<Session> {
-  return sessionResponse.parse(await request("PATCH", `/api/sessions/${id}`, body)).session;
+export async function updateSession(
+  id: string,
+  body: UpdateSessionBody,
+  options?: RequestOptions,
+): Promise<Session> {
+  return sessionResponse.parse(await request("PATCH", `/api/sessions/${id}`, body, options))
+    .session;
 }
 
 export async function deleteSession(id: string): Promise<void> {
@@ -212,12 +230,22 @@ export async function hideGap(gap: HiddenGap): Promise<void> {
   await request("POST", "/api/hidden-gaps", gap);
 }
 
-export async function stopSession(id: string): Promise<Session> {
-  return sessionResponse.parse(await request("POST", `/api/sessions/${id}/stop`)).session;
+export async function stopSession(
+  id: string,
+  body?: StopSessionBody,
+  options?: RequestOptions,
+): Promise<Session> {
+  return sessionResponse.parse(await request("POST", `/api/sessions/${id}/stop`, body, options))
+    .session;
 }
 
-export async function startTimer(taskId: string): Promise<Session> {
-  return sessionResponse.parse(await request("POST", `/api/tasks/${taskId}/start`)).session;
+export async function startTimer(
+  taskId: string,
+  body?: StartTimerBody,
+  options?: RequestOptions,
+): Promise<Session> {
+  return sessionResponse.parse(await request("POST", `/api/tasks/${taskId}/start`, body, options))
+    .session;
 }
 
 export async function stopTimer(taskId: string): Promise<Session> {
@@ -295,22 +323,38 @@ export async function linkNotionPage(pageId: string, body: LinkNotionPageBody): 
   return taskResponse.parse(await request("POST", path, body)).task;
 }
 
-async function request(method: string, path: string, body?: unknown): Promise<unknown> {
+async function request(
+  method: string,
+  path: string,
+  body?: unknown,
+  options?: RequestOptions,
+): Promise<unknown> {
   const sentAtMs = Date.now();
-  const response = await send(method, path, body);
+  const response = await send(method, path, body, options);
   rememberServerNow(response.headers.get(SERVER_NOW_HEADER), sentAtMs, Date.now());
   if (!response.ok) {
     const { code, fields, propertyName } = await errorBody(response);
-    throw new HttpError(response.status, code, fields, propertyName);
+    const retryAfterMs = parseRetryAfterMs(response.headers.get(RETRY_AFTER_HEADER));
+    throw new HttpError(response.status, code, fields, propertyName, retryAfterMs);
   }
   return response.status === 204 ? null : response.json();
 }
 
-async function send(method: string, path: string, body: unknown): Promise<Response> {
+async function send(
+  method: string,
+  path: string,
+  body: unknown,
+  options?: RequestOptions,
+): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (options?.idempotencyKey !== undefined) {
+    headers[IDEMPOTENCY_KEY_HEADER] = options.idempotencyKey;
+  }
   try {
     const response = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     markOnline();
@@ -319,6 +363,14 @@ async function send(method: string, path: string, body: unknown): Promise<Respon
     markOffline();
     throw new NetworkError(error);
   }
+}
+
+function parseRetryAfterMs(value: string | null): number | undefined {
+  if (value === null) return undefined;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const dateMs = Date.parse(value);
+  return Number.isFinite(dateMs) ? Math.max(0, dateMs - Date.now()) : undefined;
 }
 
 async function errorBody(response: Response): Promise<ErrorBody> {

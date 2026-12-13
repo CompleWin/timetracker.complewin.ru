@@ -16,6 +16,16 @@ export function rememberServerNow(
   }
 }
 
+export function getClockOffsetMs(): number {
+  return offsetMs;
+}
+
+export function restoreClockOffsetMs(storedOffsetMs: number): void {
+  if (Number.isFinite(storedOffsetMs) && offsetMs === 0) {
+    offsetMs = storedOffsetMs;
+  }
+}
+
 export function serverNowMs(): number {
   return Date.now() + offsetMs;
 }
