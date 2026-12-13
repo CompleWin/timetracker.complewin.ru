@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { activeTimers, createTask, taskSessions } from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { collectConsoleErrors } from "./helpers/console.ts";
@@ -7,29 +7,30 @@ import {
   foundTasks,
   openPicker,
   pickerTrigger,
+  projectTree,
   searchTasks,
   startTimerButton,
+  taskSearch,
 } from "./helpers/picker.ts";
 import {
   bottomEdge,
   boxOf,
   dragHandleBy,
   dragHandleTo,
+  expectBox,
   expectPanelSize,
   expectPx,
-  expectSameEdge,
   expectStoredSize,
   handleCenter,
   isInside,
-  leftEdge,
-  panelHeight,
+  listHeight,
   panelSize,
   panelWidth,
   pickerRegion,
   rawPickerSize,
   resizeHandle,
-  rightEdge,
   scrollHandleIntoView,
+  storedPickerSize,
   storePickerSize,
   type Size,
 } from "./helpers/picker-size.ts";
@@ -39,7 +40,7 @@ const DESKTOP = { width: 1280, height: 800 };
 const NARROW_DESKTOP = { width: 1024, height: 800 };
 const PHONE = { width: 390, height: 800 };
 
-const MIN_WIDTH = 600;
+const PANEL_WIDTH = 860;
 const MIN_LIST_HEIGHT = 400;
 const DEFAULT_LIST_HEIGHT = 600;
 const KEY_STEP = 40;
@@ -55,10 +56,6 @@ test.beforeEach(async ({ page }) => {
   await loginAs(page);
 });
 
-function addManually(page: Page): Locator {
-  return button(page, "Добавить вручную");
-}
-
 async function createTasks(page: Page, count: number): Promise<void> {
   const titles = Array.from({ length: count }, (_, index) => `Задача ${index + 1}`);
   await Promise.all(titles.map((title) => createTask(page, { title })));
@@ -66,107 +63,104 @@ async function createTasks(page: Page, count: number): Promise<void> {
 
 async function openPickerWithRows(page: Page, taskCount: number): Promise<void> {
   await openPicker(page);
+  if (taskCount > 0) await button(projectTree(page), "Без проекта").click();
   await expect(pickerRegion(page).getByRole("button", { name: TASK_ROW })).toHaveCount(taskCount);
 }
 
-async function expectPanelLeftAtTrigger(page: Page): Promise<void> {
-  await expectSameEdge(
-    () => leftEdge(pickerRegion(page)),
-    () => leftEdge(pickerTrigger(page)),
-  );
-}
-
-async function expectPanelRightAtAddManually(page: Page): Promise<void> {
-  await expectSameEdge(
-    () => rightEdge(pickerRegion(page)),
-    () => rightEdge(addManually(page)),
-  );
-}
-
-async function expectPanelAlignedWithTrigger(page: Page): Promise<void> {
-  await expectPanelLeftAtTrigger(page);
-  await expectSameEdge(
-    () => rightEdge(pickerRegion(page)),
-    () => rightEdge(pickerTrigger(page)),
-  );
+async function expectLongList(page: Page, height: number): Promise<void> {
+  await expectPx(() => panelWidth(page), PANEL_WIDTH);
+  await expectPx(() => listHeight(page), height);
 }
 
 async function openDefaultPanel(page: Page, taskCount: number): Promise<Size> {
   await createTasks(page, taskCount);
   await page.goto("/");
   await openPickerWithRows(page, taskCount);
-  await expectPanelRightAtAddManually(page);
+  await expectPx(() => panelWidth(page), PANEL_WIDTH);
   return panelSize(page);
 }
 
-async function openPanelWithManyTasks(page: Page): Promise<Size> {
+async function openPanelWithManyTasks(page: Page): Promise<void> {
   test.slow();
-  return openDefaultPanel(page, MANY_TASKS);
+  await openDefaultPanel(page, MANY_TASKS);
+  await expectLongList(page, DEFAULT_LIST_HEIGHT);
 }
 
 async function expectPanelOpen(page: Page): Promise<void> {
   await expect(pickerRegion(page)).toBeVisible();
-  await expect(pickerTrigger(page)).toHaveAttribute("aria-expanded", "true");
+  await expect(pickerTrigger(page)).toBeHidden();
+  await expect(button(page, "Добавить вручную")).toBeHidden();
 }
 
 async function expectNoSavedSize(page: Page): Promise<void> {
   await expect.poll(() => rawPickerSize(page)).toBeNull();
 }
 
-test("1. без сохранённого размера регион «Выбор задачи» тянется от левого края триггера до правого края «Добавить вручную» и в окне 1024 x 800, у кнопки «Изменить размер панели» такой же title и подсказка про стрелки", async ({
-  page,
-}) => {
+test("5. у ручки есть имя, title, описание и курсор для изменения высоты", async ({ page }) => {
   await page.goto("/");
 
   await openPicker(page);
 
-  await expectPanelLeftAtTrigger(page);
-  await expectPanelRightAtAddManually(page);
+  await expectPx(() => panelWidth(page), PANEL_WIDTH);
   const handle = resizeHandle(page);
   await expect(handle).toBeVisible();
   await expect(handle).toHaveAttribute("title", "Изменить размер панели");
+  await expect(handle).toHaveCSS("cursor", "ns-resize");
   await expect(handle).toHaveAccessibleDescription(
-    "Стрелки меняют размер, Home возвращает обычный",
+    "Стрелки вверх и вниз меняют высоту, Home возвращает исходную высоту",
   );
 
   await page.setViewportSize(NARROW_DESKTOP);
 
-  await expectPanelRightAtAddManually(page);
+  await expectPx(() => panelWidth(page), PANEL_WIDTH);
+  await page.setViewportSize({ width: 768, height: 800 });
+  await expect(handle).toBeVisible();
+  await page.setViewportSize({ width: 767, height: 800 });
+  await expect(handle).toBeHidden();
 });
 
 test.describe("перетаскивание ручки", () => {
-  test("2. много задач: сдвиг на -150 и -120 px уменьшает ширину на 150 px и высоту на 120 px, записан список 480 px, размер остаётся после перезагрузки", async ({
+  test("4. сдвиг на 150 px влево и 120 px вверх сохраняет только высоту списка 480 px", async ({
     page,
   }) => {
-    const defaults = await openPanelWithManyTasks(page);
-    const shrunk = { width: defaults.width - 150, height: defaults.height - 120 };
+    await openPanelWithManyTasks(page);
 
     await dragHandleBy(page, { x: -150, y: -120 });
 
-    await expectPanelSize(page, shrunk);
-    await expectStoredSize(page, { width: defaults.width - 150, listHeight: 480 });
+    await expectLongList(page, 480);
+    await expectStoredSize(page, { listHeight: 480 });
 
     await page.reload();
     await openPickerWithRows(page, MANY_TASKS);
 
-    await expectPanelSize(page, shrunk);
+    await expectLongList(page, 480);
+    await dragHandleBy(page, { x: -150, y: 0 });
+    await expectLongList(page, 480);
+    await resizeHandle(page).focus();
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
+      await page.keyboard.press(key);
+      await expectLongList(page, 480);
+      await expectStoredSize(page, { listHeight: 480 });
+    }
   });
 
-  test("3. много задач: сдвиг на -2000 px даёт ширину 600 px и список 400 px вместо 600 px, сдвиг на +2000 px возвращает размер по умолчанию", async ({
+  test("4. при перетаскивании за границы окна список ограничен текущей высотой окна", async ({
     page,
   }) => {
-    const defaults = await openPanelWithManyTasks(page);
+    await openPanelWithManyTasks(page);
 
     await dragHandleBy(page, { x: -2000, y: -2000 });
 
-    await expectPanelSize(page, {
-      width: MIN_WIDTH,
-      height: defaults.height - (DEFAULT_LIST_HEIGHT - MIN_LIST_HEIGHT),
-    });
+    await expectLongList(page, MIN_LIST_HEIGHT);
 
     await dragHandleBy(page, { x: 2000, y: 2000 });
 
-    await expectPanelSize(page, defaults);
+    await expectLongList(page, DEFAULT_LIST_HEIGHT);
+
+    await page.setViewportSize({ width: 1280, height: 683 });
+    await expectLongList(page, Math.floor(683 * 0.75));
+    await dragHandleBy(page, { x: 0, y: -2000 });
+    await expectLongList(page, Math.floor(683 * 0.55));
   });
 
   test("4. три задачи: сдвиг на -100 px вверх высоту региона не меняет, записан список 500 px", async ({
@@ -176,24 +170,26 @@ test.describe("перетаскивание ручки", () => {
 
     await dragHandleBy(page, { x: 0, y: -100 });
 
-    await expectStoredSize(page, { width: defaults.width, listHeight: 500 });
-    await expectPx(() => panelHeight(page), defaults.height);
+    await expectStoredSize(page, { listHeight: 500 });
+    await expectPanelSize(page, defaults);
   });
 
-  test("7. после уменьшения двойной клик по ручке возвращает размер по умолчанию и удаляет ключ", async ({
+  test("5. после уменьшения двойной клик по ручке возвращает размер по умолчанию и удаляет ключ", async ({
     page,
   }) => {
-    const defaults = await openPanelWithManyTasks(page);
+    await openPanelWithManyTasks(page);
     await dragHandleBy(page, { x: -100, y: -80 });
-    await expect.poll(() => rawPickerSize(page)).not.toBeNull();
+    await expectLongList(page, 520);
+    await expectStoredSize(page, { listHeight: 520 });
 
     await resizeHandle(page).dblclick();
 
-    await expectPanelSize(page, defaults);
+    await expectLongList(page, DEFAULT_LIST_HEIGHT);
     await expectNoSavedSize(page);
+    expect(await activeTimers(page)).toEqual([]);
   });
 
-  test("8. без задач: сдвиг на -100 px влево и +300 px вниз, отпущенный над островком «Хронология» ниже панели, оставляет панель открытой и записывает ширину на 100 px меньше и список 600 px", async ({
+  test("4. если отпустить ручку над хронологией при пустом списке, панель остаётся открытой", async ({
     page,
   }) => {
     const defaults = await openDefaultPanel(page, NO_TASKS);
@@ -209,38 +205,41 @@ test.describe("перетаскивание ручки", () => {
     await dragHandleTo(page, target);
 
     await expectPanelOpen(page);
-    await expectStoredSize(page, {
-      width: defaults.width - 100,
-      listHeight: DEFAULT_LIST_HEIGHT,
-    });
+    await expectPanelSize(page, defaults);
   });
 });
 
 test.describe("клавиатура на ручке", () => {
-  test("5. много задач: стрелка влево дважды уменьшает ширину на 80 px, стрелка вверх уменьшает высоту на 40 px, Home возвращает размер по умолчанию и удаляет ключ, стрелка вправо при ширине по умолчанию ничего не меняет и не записывает", async ({
+  test("5. стрелки меняют высоту на 40 px в пределах 400 и 600 px, Home сбрасывает высоту", async ({
     page,
   }) => {
-    const defaults = await openPanelWithManyTasks(page);
+    await openPanelWithManyTasks(page);
     await resizeHandle(page).focus();
 
-    await page.keyboard.press("ArrowLeft");
-    await page.keyboard.press("ArrowLeft");
-    await expectPx(() => panelWidth(page), defaults.width - 2 * KEY_STEP);
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
+      await page.keyboard.press(key);
+      await expectLongList(page, DEFAULT_LIST_HEIGHT);
+      await expectNoSavedSize(page);
+    }
+    for (let height = DEFAULT_LIST_HEIGHT; height >= MIN_LIST_HEIGHT; height -= KEY_STEP) {
+      await page.keyboard.press("ArrowUp");
+      await expectLongList(page, Math.max(height - KEY_STEP, MIN_LIST_HEIGHT));
+    }
+    for (let height = MIN_LIST_HEIGHT; height <= DEFAULT_LIST_HEIGHT; height += KEY_STEP) {
+      await page.keyboard.press("ArrowDown");
+      await expectLongList(page, Math.min(height + KEY_STEP, DEFAULT_LIST_HEIGHT));
+    }
 
-    const heightBefore = await panelHeight(page);
     await page.keyboard.press("ArrowUp");
-    await expectPx(() => panelHeight(page), heightBefore - KEY_STEP);
+    await expectStoredSize(page, { listHeight: DEFAULT_LIST_HEIGHT - KEY_STEP });
 
     await page.keyboard.press("Home");
-    await expectPanelSize(page, defaults);
+    await expectLongList(page, DEFAULT_LIST_HEIGHT);
     await expectNoSavedSize(page);
-
-    await page.keyboard.press("ArrowRight");
-    await expectPx(() => panelWidth(page), defaults.width);
-    expect(await rawPickerSize(page)).toBeNull();
+    expect(await activeTimers(page)).toEqual([]);
   });
 
-  test("6. при поиске «Отчёт» Enter и стрелка вниз на ручке не запускают таймер подсвеченной задачи «Отчёт», панель открыта, новой сессии нет", async ({
+  test("5. при поиске «Отчёт» Enter и стрелка вниз на ручке не запускают таймер подсвеченной задачи «Отчёт», панель открыта, новой сессии нет", async ({
     page,
   }) => {
     const report = await createTask(page, { title: "Отчёт" });
@@ -259,53 +258,76 @@ test.describe("клавиатура на ручке", () => {
 });
 
 test.describe("сохранённый размер и размер окна", () => {
-  test("9. в окне 390 x 800 сохранённый размер 800 x 600 не применяется: ручки нет, края региона совпадают с краями триггера, без горизонтальной прокрутки; в окне 1280 x 800 без перезагрузки панель открыта шириной 800 px", async ({
+  test("6. старая ширина игнорируется, высота сохраняется при переходе на телефон и обратно", async ({
     page,
   }) => {
-    await page.setViewportSize(PHONE);
-    await storePickerSize(page, '{"width":800,"listHeight":600}');
+    test.slow();
+    await createTasks(page, MANY_TASKS);
+    await storePickerSize(page, '{"width":600,"listHeight":480}');
     await page.goto("/");
+    await openPickerWithRows(page, MANY_TASKS);
+    await expectLongList(page, 480);
 
-    await openPicker(page);
-
+    await page.setViewportSize(PHONE);
+    await expectPx(() => panelWidth(page), 358);
     await expect(resizeHandle(page)).toBeHidden();
-    await expectPanelAlignedWithTrigger(page);
     await expectNoHorizontalScroll(page);
+    await page.keyboard.press("Escape");
+    const { x, y } = await boxOf(pickerTrigger(page));
+    await openPicker(page);
+    await expectPanelOpen(page);
+    await expect(taskSearch(page)).toHaveCount(1);
+    await expect(taskSearch(page)).toBeFocused();
+    await expectBox(taskSearch(page), { x, y });
+    await expectPx(() => panelWidth(page), 358);
+    await expect(resizeHandle(page)).toBeHidden();
+    await button(projectTree(page), "Без проекта").click();
+    await expectNoHorizontalScroll(page);
+    expect(await storedPickerSize(page)).toMatchObject({ listHeight: 480 });
 
     await page.setViewportSize(DESKTOP);
 
     await expectPanelOpen(page);
-    await expectPx(() => panelWidth(page), 800);
+    await expectLongList(page, 480);
+    await expect(resizeHandle(page)).toBeVisible();
   });
 
-  test("10. сохранённый размер 5000 x 5000 урезается до правого края «Добавить вручную» в окнах 1280 и 1024 px, значение в хранилище не меняется", async ({
+  test("6. высота из старых настроек ограничена с обеих сторон, ширина не влияет на её чтение", async ({
     page,
   }) => {
-    const huge = '{"width":5000,"listHeight":5000}';
-    await storePickerSize(page, huge);
-    await page.goto("/");
-
-    await openPicker(page);
-    await expectPanelRightAtAddManually(page);
-
-    await page.setViewportSize(NARROW_DESKTOP);
-    await expectPanelRightAtAddManually(page);
-
-    expect(await rawPickerSize(page)).toBe(huge);
+    test.slow();
+    await createTasks(page, MANY_TASKS);
+    for (const [saved, height] of [
+      [5000, 600],
+      [1, 400],
+      [500, 500],
+    ] as const) {
+      await storePickerSize(page, JSON.stringify({ width: -1, listHeight: saved }));
+      await page.goto("/");
+      await openPickerWithRows(page, MANY_TASKS);
+      await expectLongList(page, height);
+    }
   });
 
-  test("11. значения «abc» и ширина -1 в хранилище дают размер по умолчанию без ошибок в консоли", async ({
+  test("6. повреждённые настройки и неверный listHeight дают исходную высоту без ошибок в консоли", async ({
     page,
   }) => {
     const consoleErrors = collectConsoleErrors(page);
-    const defaults = await openPanelWithManyTasks(page);
+    await openPanelWithManyTasks(page);
 
-    for (const broken of ["abc", '{"width":-1,"listHeight":500}']) {
+    for (const broken of [
+      "abc",
+      "{}",
+      '{"listHeight":-1}',
+      '{"listHeight":0}',
+      '{"listHeight":450.5}',
+      '{"listHeight":"500"}',
+    ]) {
       await storePickerSize(page, broken);
       await page.reload();
       await openPickerWithRows(page, MANY_TASKS);
 
-      await expectPanelSize(page, defaults);
+      await expectLongList(page, DEFAULT_LIST_HEIGHT);
     }
     expect(consoleErrors).toEqual([]);
   });

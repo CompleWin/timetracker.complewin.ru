@@ -7,7 +7,7 @@ const ENGLISH_TRIGGER = "What are you doing? Pick a task and the timer starts ri
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-test("12. пользователь с locale en видит регион «Task picker» и кнопку «Resize panel»", async ({
+test("5. пользователь с locale en видит регион «Task picker» и кнопку «Resize panel»", async ({
   page,
 }) => {
   await loginAs(page, { locale: "en" });
@@ -20,6 +20,6 @@ test("12. пользователь с locale en видит регион «Task p
   await expect(handle).toBeVisible();
   await expect(handle).toHaveAttribute("title", "Resize panel");
   await expect(handle).toHaveAccessibleDescription(
-    "Arrow keys change the size, Home restores the default",
+    "Up and Down change the height, Home restores the default height",
   );
 });

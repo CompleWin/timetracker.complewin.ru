@@ -141,6 +141,13 @@
       "when": 1795546017442,
       "tag": "0019_notion_time_field_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797152553243,
+      "tag": "0020_recent_tasks_limit",
+      "breakpoints": true
     }
   ]
 }

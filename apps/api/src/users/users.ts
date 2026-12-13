@@ -45,6 +45,7 @@ export function toUser(row: UserRow): User {
     botCanMessage: row.botCanMessage,
     reminderThresholdMin: row.reminderThresholdMin,
     showGaps: row.showGaps,
+    recentTasksLimit: row.recentTasksLimit,
   };
 }
 

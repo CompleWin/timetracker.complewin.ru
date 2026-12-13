@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `recent_tasks_limit` integer DEFAULT 10 NOT NULL;

@@ -8,7 +8,13 @@ import {
   type Task,
 } from "./helpers/api.ts";
 import { addLocalSession, afternoonZone, loginInZone } from "./helpers/afternoon.ts";
-import { foundTasks, openPicker, startTimerButton, taskSearch } from "./helpers/picker.ts";
+import {
+  foundTasks,
+  openPicker,
+  projectTree,
+  startTimerButton,
+  taskSearch,
+} from "./helpers/picker.ts";
 import { openTaskPage } from "./helpers/task-page.ts";
 import { button, group, link, runningNow } from "./helpers/ui.ts";
 
@@ -39,6 +45,7 @@ test("13. у задачи с сайта нет знака Notion в раздел
   await page.goto("/");
 
   await openPicker(page);
+  await button(projectTree(page), "Языки").click();
 
   for (const section of ["Недавние", "Закреплённые", "Языки"]) {
     await expect(startTimerButton(group(page, section), "Anki")).toBeVisible();

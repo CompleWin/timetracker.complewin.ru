@@ -9,9 +9,15 @@ import {
   Search,
   Star,
 } from "@lucide/vue";
-import type { Project, SessionWithTask, Task } from "@stt/shared";
+import {
+  DEFAULT_RECENT_TASKS_LIMIT,
+  type Project,
+  type SessionWithTask,
+  type Task,
+} from "@stt/shared";
 import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useSessionStore } from "../stores/session.ts";
 import {
   canCreate,
   createTarget,
@@ -72,6 +78,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const session = useSessionStore();
 const query = ref("");
 const highlightedIndex = ref(0);
 const taskMenu = shallowRef<TaskMenu | null>(null);
@@ -83,14 +90,16 @@ const foundLabelId = useId();
 const createCaptionId = useId();
 
 const branches = computed(() => projectBranches(props.projects, props.tasks));
-const toggledBranches = ref(new Map<string, boolean>());
+const expandedBranches = ref(new Set<string>());
 const projectsById = computed(
   () => new Map(props.projects.map((project) => [project.id, project])),
 );
 const searching = computed(() => isSearching(query.value));
 const search = computed(() => parseSearch(query.value));
 const pinned = computed(() => pinnedTasks(props.tasks));
-const recent = computed(() => recentTasks(props.tasks));
+const recent = computed(() =>
+  recentTasks(props.tasks, session.user?.recentTasksLimit ?? DEFAULT_RECENT_TASKS_LIMIT),
+);
 const found = computed(() => foundTasks(props.tasks, props.projects, search.value));
 const showCreate = computed(() => !props.selectionOnly && canCreate(search.value, found.value));
 const target = computed(() => createTarget(props.projects, search.value));
@@ -112,7 +121,7 @@ const entries = computed<PickerEntry[]>(() => {
     return [...found.value.map((task) => ({ key: `found:${task.id}`, task })), ...createEntry];
   }
   const treeEntries = branches.value
-    .filter((branch) => isExpanded(branch.key))
+    .filter((branch) => expandedBranches.value.has(branch.key))
     .flatMap((branch) => branch.tasks.map((task) => ({ key: `tree:${task.id}`, task })));
   return [...recent.value.map((task) => ({ key: `recent:${task.id}`, task })), ...treeEntries];
 });
@@ -136,12 +145,9 @@ function projectOf(task: Task): Project | null {
   return projectsById.value.get(task.projectId ?? "") ?? null;
 }
 
-function isExpanded(key: string): boolean {
-  return toggledBranches.value.get(key) ?? key === branches.value[0]?.key;
-}
-
 function toggleBranch(key: string): void {
-  toggledBranches.value = new Map(toggledBranches.value).set(key, !isExpanded(key));
+  if (expandedBranches.value.has(key)) expandedBranches.value.delete(key);
+  else expandedBranches.value.add(key);
 }
 
 function highlight(key: string): void {
@@ -267,7 +273,8 @@ function selectTaskAction(action: TaskMenuAction): void {
           autocomplete="off"
           :aria-label="t('home.search')"
           :placeholder="t(selectionOnly ? 'picker.findPlaceholder' : 'picker.placeholder')"
-          class="h-12 w-full min-w-0 rounded-full border-2 border-primary bg-transparent pr-4 pl-11 text-input text-fg placeholder:text-fg-faint"
+          class="h-12 w-full min-w-0 rounded-full border-2 border-primary bg-transparent pr-4 pl-11 text-input text-ellipsis text-fg placeholder:text-fg-faint"
+          :class="{ 'max-md:pr-3 max-md:placeholder:text-meta': !selectionOnly }"
           @keydown="onSearchKeydown"
         />
       </div>
@@ -354,7 +361,7 @@ function selectTaskAction(action: TaskMenuAction): void {
               v-for="branch in branches"
               :key="branch.key"
               :branch
-              :expanded="isExpanded(branch.key)"
+              :expanded="expandedBranches.has(branch.key)"
               :selection-only
               @toggle="toggleBranch(branch.key)"
               @edit-project="(project) => emit('editProject', project)"

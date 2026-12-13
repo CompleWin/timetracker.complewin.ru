@@ -16,7 +16,6 @@ export type CreateTarget =
   { kind: "project"; project: Project } | { kind: "noSuchProject" } | { kind: "withoutProject" };
 
 const PROJECT_MARK = "#";
-const RECENT_LIMIT = 5;
 const FOUND_LIMIT = 12;
 const NO_PROJECT_KEY = "none";
 
@@ -39,8 +38,8 @@ export function pinnedTasks(tasks: Task[]): Task[] {
   return tasks.filter((task) => task.pinned);
 }
 
-export function recentTasks(tasks: Task[]): Task[] {
-  return byRecency(tasks.filter(wasStarted)).slice(0, RECENT_LIMIT);
+export function recentTasks(tasks: Task[], limit: number): Task[] {
+  return byRecency(tasks.filter(wasStarted)).slice(0, limit);
 }
 
 export function foundTasks(tasks: Task[], projects: Project[], search: PickerSearch): Task[] {

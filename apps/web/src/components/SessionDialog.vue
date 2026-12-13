@@ -45,8 +45,7 @@ type TaskPickerData = { tasks: Task[]; projects: Project[]; todaySec: Map<string
 
 export type SessionRange = { startedAt: string; endedAt: string };
 
-const PICKER_OFFSET_PX = 8;
-const MIN_PICKER_HEIGHT_PX = 176;
+const PICKER_BOTTOM_MARGIN_PX = 8;
 const MAX_PICKER_WIDTH_PX = 640;
 const PICKER_SIDE_MARGIN_PX = 16;
 
@@ -145,25 +144,18 @@ function placePicker(): void {
   const rightLimit = viewportLeft + viewportWidth - PICKER_SIDE_MARGIN_PX;
   const centeredLeft = field.left + (field.width - width) / 2;
   const left = Math.max(leftLimit, Math.min(centeredLeft, rightLimit - width));
-  const viewportTop = viewport?.offsetTop ?? 0;
-  const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
-  const below = field.bottom + PICKER_OFFSET_PX;
-  const above = field.top - PICKER_OFFSET_PX;
-  const spaceBelow = viewportBottom - below - PICKER_OFFSET_PX;
-  const spaceAbove = above - viewportTop - PICKER_OFFSET_PX;
-  const openAbove = spaceBelow < MIN_PICKER_HEIGHT_PX && spaceAbove > spaceBelow;
+  const viewportBottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
   pickerStyle.value = {
     left: `${left}px`,
-    top: `${openAbove ? above : below}px`,
+    top: `${field.top}px`,
     width: `${width}px`,
-    maxHeight: `${Math.max(0, openAbove ? spaceAbove : spaceBelow)}px`,
-    transform: openAbove ? "translateY(-100%)" : undefined,
+    maxHeight: `${Math.max(0, viewportBottom - field.top - PICKER_BOTTOM_MARGIN_PX)}px`,
   };
 }
 
-function togglePicker(): void {
-  if (!pickerOpen.value) placePicker();
-  pickerOpen.value = !pickerOpen.value;
+function openPicker(): void {
+  placePicker();
+  pickerOpen.value = true;
 }
 
 async function closePicker(): Promise<void> {
@@ -187,6 +179,12 @@ function closePickerOutside(target: EventTarget | null): void {
   if (pickerOpen.value && target instanceof Node && !pickerField.value?.contains(target)) {
     pickerOpen.value = false;
   }
+}
+
+function onTaskLabelClick(event: MouseEvent): void {
+  if (!pickerOpen.value) return;
+  event.preventDefault();
+  void closePicker();
 }
 
 function initialForm() {
@@ -273,7 +271,7 @@ function message(key: MessageKey | undefined): string | undefined {
         class="min-w-0"
         @focusout="closePickerOutside($event.relatedTarget)"
       >
-        <AppSectionLabel as="label" :for="taskFieldId" class="mb-2">
+        <AppSectionLabel as="label" :for="taskFieldId" class="mb-2" @click="onTaskLabelClick">
           {{ t("sessions.task") }}
         </AppSectionLabel>
         <button
@@ -281,12 +279,16 @@ function message(key: MessageKey | undefined): string | undefined {
           ref="taskButton"
           type="button"
           autofocus
+          :disabled="pickerOpen"
           :aria-label="t('sessions.taskField', { task: taskLabel })"
           :aria-expanded="pickerOpen"
           :aria-controls="pickerOpen ? pickerId : undefined"
           class="flex h-[46px] w-full cursor-pointer items-center rounded-field border border-line-strong px-4 text-left text-input transition-colors duration-150 focus:border-primary focus:outline-hidden"
-          :class="chosenTask === undefined ? 'text-fg-subtle' : 'text-fg'"
-          @click="togglePicker"
+          :class="[
+            chosenTask === undefined ? 'text-fg-subtle' : 'text-fg',
+            { invisible: pickerOpen },
+          ]"
+          @click="openPicker"
         >
           <span class="min-w-0 truncate">{{ taskLabel }}</span>
         </button>

@@ -5,7 +5,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from "vue-i18n";
 import { isOnline } from "../connection.ts";
 import { usePickerResize } from "../picker-resize.ts";
-import type { PickerViewport } from "../picker-size.ts";
 import { sessionsByTask } from "../timers.ts";
 import PickerResizeHandle from "./PickerResizeHandle.vue";
 import RunningTimers from "./RunningTimers.vue";
@@ -40,18 +39,11 @@ const emit = defineEmits<{
   addFromNotion: [];
 }>();
 
-const DESKTOP_QUERY = "(min-width: 768px)";
-
 const { t } = useI18n();
 const pickerOpen = ref(false);
 const trigger = useTemplateRef("trigger");
 const panel = useTemplateRef("panel");
-const addButton = useTemplateRef("addButton");
-const pickerResize = usePickerResize(measurePickerViewport);
-const pickerSize = pickerResize.size;
-const panelStyle = computed(() =>
-  pickerSize.value === null ? undefined : { width: `${pickerSize.value.width}px` },
-);
+const { listHeight, refresh, resize, save, reset } = usePickerResize();
 
 const projectsById = computed(
   () => new Map(props.projects.map((project) => [project.id, project])),
@@ -63,7 +55,7 @@ const notionTaskIds = computed(
 
 watch(pickerOpen, (open) => {
   if (open) {
-    pickerResize.refresh();
+    refresh();
     listenForPressOutside();
   } else {
     stopListening();
@@ -78,10 +70,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", openOnShortcut);
   stopListening();
 });
-
-function togglePicker(): void {
-  pickerOpen.value = !pickerOpen.value;
-}
 
 async function closePicker(): Promise<void> {
   pickerOpen.value = false;
@@ -112,19 +100,10 @@ function hasOpenDialog(): boolean {
   return document.querySelector("dialog[open]") !== null;
 }
 
-function measurePickerViewport(): PickerViewport | null {
-  const end: unknown = addButton.value?.$el;
-  const start = trigger.value;
-  if (!window.matchMedia(DESKTOP_QUERY).matches) return null;
-  if (start === null || !(end instanceof HTMLElement)) return null;
-  const maxWidth = end.getBoundingClientRect().right - start.getBoundingClientRect().left;
-  return { height: window.innerHeight, maxWidth };
-}
-
 function closeOnPressOutside(event: PointerEvent): void {
   const target = event.target;
   if (!(target instanceof Node)) return;
-  if (panel.value?.contains(target) || trigger.value?.contains(target)) return;
+  if (panel.value?.contains(target)) return;
   if (hasOpenDialog()) return;
   pickerOpen.value = false;
 }
@@ -150,16 +129,15 @@ function stopListening(): void {
       @stop="(session) => emit('stop', session)"
       @stop-all="emit('stopAll')"
     />
-    <div class="relative flex flex-wrap items-center gap-2.5 p-3">
-      <div class="relative min-w-0 flex-[1_1_260px]">
+    <div class="relative" :class="{ '-mx-px': running.length > 0 }">
+      <div class="flex flex-wrap items-center gap-2.5 p-3" :class="{ invisible: pickerOpen }">
         <button
           ref="trigger"
           type="button"
           :aria-expanded="pickerOpen"
-          :disabled="!isOnline"
-          class="flex h-[52px] w-full cursor-pointer items-center gap-3 rounded-full border bg-transparent pr-3 pl-4 text-left transition-colors duration-150 hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-          :class="pickerOpen ? 'border-primary' : 'border-line-strong'"
-          @click="togglePicker"
+          :disabled="!isOnline || pickerOpen"
+          class="flex h-[52px] min-w-0 flex-[1_1_260px] cursor-pointer items-center gap-3 rounded-full border border-line-strong bg-transparent pr-3 pl-4 text-left transition-colors duration-150 hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
+          @click="pickerOpen = true"
         >
           <Search :size="17" aria-hidden="true" class="flex-none text-fg-faint" />
           <span class="min-w-0 flex-1 truncate text-input text-fg-faint">
@@ -167,52 +145,41 @@ function stopListening(): void {
           </span>
           <AppKbd>N</AppKbd>
         </button>
-        <div
-          v-if="pickerOpen"
-          ref="panel"
-          class="absolute inset-x-0 top-[52px] z-20 md:top-[60px] md:right-auto"
-          :style="panelStyle"
+        <AppButton
+          variant="quiet-accent"
+          :disabled="!isOnline || pickerOpen"
+          @click="emit('addManually')"
         >
-          <TaskPicker
-            :tasks
-            :projects
-            :running="runningByTask"
-            :today-sec
-            :now
-            :can-add-from-notion
-            :list-height="pickerSize?.listHeight ?? null"
-            @start="(task) => closeThen(() => emit('start', task))"
-            @create="(request) => closeThen(() => emit('create', request))"
-            @pin="(task) => emit('pin', task)"
-            @new-task="closeThen(() => emit('newTask'))"
-            @new-project="closeThen(() => emit('newProject'))"
-            @add-from-notion="closeThen(() => emit('addFromNotion'))"
-            @edit-project="(project) => closeThen(() => emit('editProject', project))"
-            @archive-project="(project) => emit('archiveProject', project)"
-            @edit-task="(task) => emit('editTask', task)"
-            @delete-task="(task) => emit('deleteTask', task)"
-            @archive-task="(task) => emit('archiveTask', task)"
-            @close="closePicker"
-          >
-            <template v-if="pickerSize !== null" #footer-end>
-              <PickerResizeHandle
-                :size="pickerSize"
-                @resize="pickerResize.resize"
-                @save="pickerResize.save"
-                @reset="pickerResize.reset"
-              />
-            </template>
-          </TaskPicker>
-        </div>
+          {{ t("launch.addManually") }}
+        </AppButton>
       </div>
-      <AppButton
-        ref="addButton"
-        variant="quiet-accent"
-        :disabled="!isOnline"
-        @click="emit('addManually')"
-      >
-        {{ t("launch.addManually") }}
-      </AppButton>
+      <div v-if="pickerOpen" ref="panel" class="absolute -inset-x-px -top-px z-20">
+        <TaskPicker
+          :tasks
+          :projects
+          :running="runningByTask"
+          :today-sec
+          :now
+          :can-add-from-notion
+          :list-height
+          @start="(task) => closeThen(() => emit('start', task))"
+          @create="(request) => closeThen(() => emit('create', request))"
+          @pin="(task) => emit('pin', task)"
+          @new-task="closeThen(() => emit('newTask'))"
+          @new-project="closeThen(() => emit('newProject'))"
+          @add-from-notion="closeThen(() => emit('addFromNotion'))"
+          @edit-project="(project) => closeThen(() => emit('editProject', project))"
+          @archive-project="(project) => emit('archiveProject', project)"
+          @edit-task="(task) => emit('editTask', task)"
+          @delete-task="(task) => emit('deleteTask', task)"
+          @archive-task="(task) => emit('archiveTask', task)"
+          @close="closePicker"
+        >
+          <template v-if="listHeight !== null" #footer-end>
+            <PickerResizeHandle :list-height @resize="resize" @save="save" @reset="reset" />
+          </template>
+        </TaskPicker>
+      </div>
     </div>
   </AppIsland>
 </template>

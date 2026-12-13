@@ -14,7 +14,7 @@ import {
 import { loginAs } from "./helpers/auth.ts";
 import { clockIn, expectClockTicks } from "./helpers/clock.ts";
 import { MOSCOW_TIME_ZONE, moscowDate, moscowIso, moscowTime } from "./helpers/moscow-time.ts";
-import { openPicker } from "./helpers/picker.ts";
+import { openPicker, projectTree } from "./helpers/picker.ts";
 import { button, dialog, heading, textOf } from "./helpers/ui.ts";
 import { urlMatching } from "./helpers/url.ts";
 
@@ -130,6 +130,7 @@ test("13. «Открыть задачу: Anki» в панели выбора в�
   const task = await createTask(page, { title: "Anki" });
   await page.goto("/");
   await openPicker(page);
+  await button(projectTree(page), "Без проекта").click();
 
   await page.getByRole("link", { name: "Открыть задачу: Anki", exact: true }).click();
 

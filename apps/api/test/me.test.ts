@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { expectApiError, expectValidationError } from "./harness/assertions.ts";
 import { api, type TestSession } from "./harness/index.ts";
+import { replaySessionMergeMigration } from "./harness/schema-replay.ts";
 import { currentUser, loginAs } from "./harness/session.ts";
 
 async function russianUserSession(): Promise<TestSession> {
@@ -79,4 +80,69 @@ describe("настройка showGaps", () => {
     expectValidationError(response, ["showGaps"]);
     expect(await currentUser(session)).toMatchObject({ showGaps: true });
   });
+});
+
+describe("настройка recentTasksLimit", () => {
+  it("14. новый профиль получает лимит 10", async () => {
+    const { session } = await loginAs();
+    expect(await currentUser(session)).toMatchObject({ recentTasksLimit: 10 });
+  });
+
+  it("14. после миграции существующий профиль получает лимит 10 и сохраняет свои настройки", async () => {
+    const { session, user } = await loginAs();
+    expect(await api.patch("/api/me", { showGaps: false }, { as: session })).toMatchObject({
+      status: 200,
+    });
+
+    await replaySessionMergeMigration();
+
+    expect(await currentUser(session)).toMatchObject({
+      id: user.id,
+      showGaps: false,
+      recentTasksLimit: 10,
+    });
+  });
+
+  it("14. другой сеанс видит каждый сохранённый лимит, а другой пользователь сохраняет свой", async () => {
+    const { session } = await loginAs({ telegramId: 101 });
+    const second = await loginAs({ telegramId: 101 });
+    const other = await loginAs({ telegramId: 102 });
+
+    for (const recentTasksLimit of [0, 5, 10, 15, 20]) {
+      expect(await api.patch("/api/me", { recentTasksLimit }, { as: session })).toMatchObject({
+        status: 200,
+        body: { user: { recentTasksLimit } },
+      });
+      expect(await currentUser(second.session)).toMatchObject({ recentTasksLimit });
+      expect(await currentUser(other.session)).toMatchObject({ recentTasksLimit: 10 });
+    }
+
+    expect(await api.patch("/api/me", { showGaps: false }, { as: session })).toMatchObject({
+      status: 200,
+      body: { user: { showGaps: false, recentTasksLimit: 20 } },
+    });
+    expect(await currentUser(second.session)).toMatchObject({
+      showGaps: false,
+      recentTasksLimit: 20,
+    });
+  });
+
+  it.each(["10", 5.5, null, -5, 7])(
+    "14. recentTasksLimit %j даёт 400 и не меняет профиль",
+    async (recentTasksLimit) => {
+      const { session } = await loginAs();
+      expect(await api.patch("/api/me", { recentTasksLimit: 15 }, { as: session })).toMatchObject({
+        status: 200,
+      });
+
+      const response = await api.patch(
+        "/api/me",
+        { recentTasksLimit, showGaps: false },
+        { as: session },
+      );
+
+      expectValidationError(response, ["recentTasksLimit"]);
+      expect(await currentUser(session)).toMatchObject({ recentTasksLimit: 15, showGaps: true });
+    },
+  );
 });

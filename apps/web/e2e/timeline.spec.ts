@@ -5,6 +5,7 @@ import {
   createTask,
   pinTask,
   startTimer,
+  taskSessions,
   type Session,
 } from "./helpers/api.ts";
 import {
@@ -16,7 +17,7 @@ import {
   weekdayDateRu,
 } from "./helpers/afternoon.ts";
 import { expectNoHorizontalScroll, PHONE_VIEWPORT } from "./helpers/layout.ts";
-import { boxOf } from "./helpers/picker-size.ts";
+import { boxOf, expectBox, expectPx, listHeight } from "./helpers/picker-size.ts";
 import {
   button,
   dialog,
@@ -78,9 +79,15 @@ async function openNewSessionWith(page: Page, opener: string): Promise<Locator> 
 async function openSessionTaskPicker(form: Locator): Promise<Locator> {
   const taskField = form.getByRole("button", { name: /^Задача: / });
   await expect(taskField).toHaveAttribute("aria-expanded", "false");
+  const { y } = await boxOf(taskField);
   await taskField.click();
-  await expect(taskField).toHaveAttribute("aria-expanded", "true");
-  return form.getByRole("region", { name: "Выбор задачи", exact: true });
+  await expect(taskField).toBeHidden();
+  const picker = form.getByRole("region", { name: "Выбор задачи", exact: true });
+  await expectBox(picker, { y });
+  const search = field(picker, "Поиск задач");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  return picker;
 }
 
 test("35. в «Хронологии» сегодняшняя дата, блоки двух остановленных и идущей сессии, между остановленными «Пропуск 45 мин» и «Заполнить пропуск», вчерашней сессии нет", async ({
@@ -176,7 +183,7 @@ test("37. «Заполнить пропуск» открывает «Новая 
   await expect(sessionBlock(page, "Бег", "10:30–11:15")).toHaveCount(0);
 });
 
-test("STT-37. флажок в настройках скрывает и возвращает пропуски и сохраняет значение после перезагрузки", async ({
+test("11. флажок в настройках трекера скрывает и возвращает пропуски и сохраняет значение после перезагрузки", async ({
   page,
   context,
 }) => {
@@ -187,10 +194,10 @@ test("STT-37. флажок в настройках скрывает и возв�
   await page.goto("/settings");
 
   const sections = page.getByRole("navigation", { name: "Разделы настроек", exact: true });
-  const expectedOrder = ["Notion", "Telegram-бот", "Хронология", "Язык"];
+  const expectedOrder = ["Notion", "Telegram-бот", "Трекер", "Язык"];
   await expect(sections.getByRole("link")).toContainText(expectedOrder);
-  await link(sections, "Хронология").click();
-  await expect(heading(page, "Хронология")).toBeInViewport();
+  await link(sections, "Трекер").click();
+  await expect(heading(page, "Трекер")).toBeInViewport();
   await expect(showGapsCheckbox(page)).toBeChecked();
   await expect(
     textOf(page, "Пустое время между сессиями от 20 минут, его можно заполнить в один клик"),
@@ -205,6 +212,7 @@ test("STT-37. флажок в настройках скрывает и возв�
   await expect(showGapsCheckbox(page)).not.toBeChecked();
   await page.goto("/");
 
+  await expect(heading(page, "Хронология")).toBeVisible();
   await expect(sessionBlock(page, "Anki", "10:00–10:30")).toBeVisible();
   await expect(sessionBlock(page, "Anki", "11:15–11:45")).toBeVisible();
   await expect(textOf(page, "Пропуск 45 мин")).toHaveCount(0);
@@ -307,10 +315,11 @@ test("38. «Добавить вручную» и «Сессия» открыва
     await button(tree, "Без проекта").click();
     await expect(button(group(tree, "Без проекта"), "Выбрать задачу: Anki")).toBeVisible();
 
+    await button(tree, "Спорт").click();
     await button(group(tree, "Спорт"), "Выбрать задачу: Беговая дорожка").click();
 
     await expect(picker).toBeHidden();
-    await expect(button(form, "Задача: Беговая дорожка · Спорт")).toBeVisible();
+    await expect(button(form, "Задача: Беговая дорожка · Спорт")).toBeFocused();
 
     await button(form, "Закрыть").click();
     await expect(form).toBeHidden();
@@ -331,6 +340,7 @@ test("38. у пользователя, который ничего не запу
   await expect(save).toBeDisabled();
 
   const picker = await openSessionTaskPicker(form);
+  await button(group(picker, "Проекты и задачи"), "Без проекта").click();
   await button(group(picker, "Без проекта"), "Выбрать задачу: Anki").click();
   await expect(save).toBeEnabled();
   await save.click();
@@ -413,6 +423,41 @@ test("STT-38. «Добавить вручную» предлагает посл�
   await expect(taskField).toHaveAttribute("aria-expanded", "false");
 });
 
+test("8. отмена поиска сохраняет задачу, Enter меняет только задачу без записи сессии", async ({
+  page,
+}) => {
+  const run = await createTask(page, { title: "Бег" });
+  const report = await createTask(page, { title: "Отчёт" });
+  const previous = await addLocalSession(page, ZONE, run.id, { start: "09:00", end: "09:30" });
+  await page.goto("/");
+  const form = await openNewSessionWith(page, "Добавить вручную");
+  const fields = [
+    [field(form, "Начало"), localInput(ZONE, "10:00")],
+    [field(form, "Конец"), localInput(ZONE, "10:45")],
+    [field(form, "Заметка"), "Сверил итоги недели"],
+  ] as const;
+  for (const [input, value] of fields) await input.fill(value);
+
+  for (const action of ["Escape", "Заголовок", "Enter"]) {
+    const picker = await openSessionTaskPicker(form);
+    const search = field(picker, "Поиск задач");
+    await search.fill(report.title);
+    await expect(button(group(picker, "Найдено"), "Выбрать задачу: Отчёт")).toBeVisible();
+    if (action === "Заголовок") await heading(form, "Новая сессия").click();
+    else await search.press(action);
+
+    await expect(picker).toBeHidden();
+    await expect(form).toBeVisible();
+    const selected = button(form, action === "Enter" ? "Задача: Отчёт" : "Задача: Бег");
+    await expect(selected).toBeVisible();
+    if (action !== "Заголовок") await expect(selected).toBeFocused();
+    for (const [input, value] of fields) await expect(input).toHaveValue(value);
+  }
+  expect(await activeTimers(page)).toEqual([]);
+  expect(await taskSessions(page, run.id)).toMatchObject([{ id: previous.id }]);
+  expect(await taskSessions(page, report.id)).toEqual([]);
+});
+
 test("STT-38. в панели можно выбрать закреплённую и идущую задачу, действий запуска нет", async ({
   page,
 }) => {
@@ -462,62 +507,80 @@ test("STT-38. в панели можно выбрать закреплённую
 
 for (const [viewport, pickerWidth] of [
   [{ width: 1280, height: 720 }, 640],
-  [PHONE_VIEWPORT, 358],
+  [{ width: 390, height: 800 }, 358],
 ] as const) {
-  test(`STT-38. на ширине ${viewport.width} px панель шире поля и сохраняет размер диалога`, async ({
+  test(`7. при ширине ${viewport.width} px поиск заменяет поле выбора, список прокручивается внутри панели`, async ({
     page,
   }) => {
+    test.slow();
     await page.setViewportSize(viewport);
-    for (let index = 1; index <= 10; index++) {
-      const task = await createTask(page, {
-        title: `Длинное название задачи ${index}, которое не помещается в одну строку на телефоне`,
-      });
-      await pinTask(page, task.id);
-    }
+    await Promise.all(
+      Array.from({ length: 30 }, (_, index) =>
+        createTask(page, {
+          title: `Длинное название задачи ${index}, которое не помещается в одну строку на телефоне`,
+        }),
+      ),
+    );
     await page.goto("/");
 
-    const form = await openNewSessionWith(page, "Добавить вручную");
-    await page.evaluate(() => document.fonts.ready);
-    const start = field(form, "Начало");
-    const taskField = button(form, "Задача: Выбери задачу");
-    const [formBox, startBox, taskFieldBox] = await Promise.all([
-      boxOf(form),
-      boxOf(start),
-      boxOf(taskField),
-    ]);
-    const formScrollHeight = await form.evaluate((element) => element.scrollHeight);
+    for (const opener of ["Добавить вручную", "Сессия"]) {
+      const form = await openNewSessionWith(page, opener);
+      await page.evaluate(() => document.fonts.ready);
+      const taskField = button(form, "Задача: Выбери задачу");
+      const taskFieldBox = await boxOf(taskField);
+      const controls = [form, field(form, "Начало"), field(form, "Конец"), field(form, "Заметка")];
+      const before = await Promise.all(
+        controls.map(async (control) => ({ control, box: await boxOf(control) })),
+      );
+      const formScrollHeight = await form.evaluate((element) => element.scrollHeight);
 
-    const picker = await openSessionTaskPicker(form);
-    await expect(picker).toBeInViewport({ ratio: 1 });
-    expect(await boxOf(form)).toEqual(formBox);
-    expect(await form.evaluate((element) => element.scrollHeight)).toBe(formScrollHeight);
-    expect(await boxOf(start)).toEqual(startBox);
-    expect(await boxOf(taskField)).toEqual(taskFieldBox);
-
-    const pickerBox = await boxOf(picker);
-    expect(pickerBox.width).toBeCloseTo(pickerWidth, 0);
-    expect(pickerBox.width).toBeGreaterThan(taskFieldBox.width);
-    expect(pickerBox.x + pickerBox.width / 2).toBeCloseTo(
-      taskFieldBox.x + taskFieldBox.width / 2,
-      0,
-    );
-    expect(pickerBox.y).toBeGreaterThanOrEqual(taskFieldBox.y + taskFieldBox.height);
-    expect(
-      await picker.evaluate((element, box) => {
-        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-        return element.contains(hit);
-      }, startBox),
-    ).toBe(true);
-    await expect
-      .poll(() => picker.evaluate((element) => element.scrollWidth - element.clientWidth))
-      .toBe(0);
-    await expectNoHorizontalScroll(page);
-
-    if (viewport.width > PHONE_VIEWPORT.width) {
-      await page.setViewportSize(PHONE_VIEWPORT);
-      await expect.poll(async () => (await boxOf(picker)).width).toBeCloseTo(358, 0);
+      const picker = await openSessionTaskPicker(form);
+      await expect(textOf(form, "Задача")).toBeVisible();
+      await expect(field(picker, "Поиск задач")).toHaveAttribute("placeholder", "Найди задачу");
+      await button(group(picker, "Проекты и задачи"), "Без проекта").click();
       await expect(picker).toBeInViewport({ ratio: 1 });
-      expect((await boxOf(picker)).x).toBeCloseTo(16, 0);
+      await expectBox(picker, { width: pickerWidth, y: taskFieldBox.y });
+      const pickerBox = await boxOf(picker);
+      expect(pickerBox.width).toBeGreaterThan(taskFieldBox.width);
+      expect(
+        Math.abs(pickerBox.x + pickerBox.width / 2 - taskFieldBox.x - taskFieldBox.width / 2),
+      ).toBeLessThanOrEqual(1);
+      expect(pickerBox.x).toBeGreaterThanOrEqual(15);
+      expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(viewport.width - 15);
+      for (const { control, box } of before) await expectBox(control, box);
+      await expectPx(() => form.evaluate((element) => element.scrollHeight), formScrollHeight);
+
+      expect(
+        await picker.evaluate(
+          (element, box) => {
+            const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            return element.contains(hit);
+          },
+          await boxOf(field(form, "Начало")),
+        ),
+      ).toBe(true);
+      await expect.poll(() => listHeight(page)).toBeGreaterThan(0);
+      const rows = picker.getByRole("button", { name: /^Выбрать задачу: / });
+      await expect(rows).toHaveCount(30);
+      await expect(rows.last()).not.toBeInViewport();
+      await rows.last().scrollIntoViewIfNeeded();
+      await expect(rows.last()).toBeInViewport();
+      await expectBox(picker, pickerBox);
+      await expect(field(picker, "Поиск задач")).toBeInViewport();
+      await expect
+        .poll(() => picker.evaluate((element) => element.scrollWidth - element.clientWidth))
+        .toBe(0);
+      await expectNoHorizontalScroll(page);
+
+      if (viewport.width > PHONE_VIEWPORT.width && opener === "Сессия") {
+        await page.setViewportSize(PHONE_VIEWPORT);
+        await expectBox(picker, { x: 16, width: 358 });
+        await expect(picker).toBeInViewport({ ratio: 1 });
+      }
+      await page.keyboard.press("Escape");
+      await expect(taskField).toBeFocused();
+      await button(form, "Закрыть").click();
+      await expect(form).toBeHidden();
     }
   });
 }

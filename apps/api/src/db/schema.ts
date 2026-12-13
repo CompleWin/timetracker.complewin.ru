@@ -1,4 +1,5 @@
 import {
+  DEFAULT_RECENT_TASKS_LIMIT,
   locales,
   notionBlockPositions,
   notionConnectionStatuses,
@@ -6,6 +7,7 @@ import {
   notionProjectPropertyTypes,
   projectColors,
   REMINDER_THRESHOLD_DEFAULT_MIN,
+  type User,
 } from "@stt/shared";
 import { isNull } from "drizzle-orm";
 import {
@@ -33,6 +35,10 @@ export const users = sqliteTable("users", {
     .notNull()
     .default(REMINDER_THRESHOLD_DEFAULT_MIN),
   showGaps: integer("show_gaps", { mode: "boolean" }).notNull().default(true),
+  recentTasksLimit: integer("recent_tasks_limit")
+    .$type<User["recentTasksLimit"]>()
+    .notNull()
+    .default(DEFAULT_RECENT_TASKS_LIMIT),
   timezone: text("timezone"),
   locale: text("locale", { enum: locales }).notNull(),
   createdAt: timestamp("created_at").notNull(),

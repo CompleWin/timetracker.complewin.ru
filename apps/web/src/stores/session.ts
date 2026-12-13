@@ -1,6 +1,6 @@
 import type { Locale, UpdateMeBody, User } from "@stt/shared";
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import * as api from "../api.ts";
 import { applyLocale } from "../i18n.ts";
 
@@ -8,7 +8,7 @@ export const useSessionStore = defineStore("session", () => {
   const user = ref<User | null>(null);
   const unverified = ref(false);
   const devSignInPending = ref(false);
-  const savingShowGaps = ref(false);
+  const savingTrackerSettings = reactive({ showGaps: false, recentTasksLimit: false });
   let loading: Promise<void> | undefined;
 
   const isGuest = computed(() => user.value === null && !unverified.value);
@@ -58,29 +58,39 @@ export const useSessionStore = defineStore("session", () => {
     await saveProfile({ reminderThresholdMin });
   }
 
-  async function changeShowGaps(showGaps: boolean): Promise<void> {
+  async function changeTrackerSetting<Key extends keyof typeof savingTrackerSettings>(
+    key: Key,
+    value: User[Key],
+  ): Promise<void> {
     const profile = user.value;
-    if (profile === null || savingShowGaps.value || profile.showGaps === showGaps) return;
-    savingShowGaps.value = true;
-    user.value = { ...profile, showGaps };
+    if (profile === null || savingTrackerSettings[key] || profile[key] === value) return;
+    savingTrackerSettings[key] = true;
+    user.value = { ...profile, [key]: value };
     try {
-      await api.updateMe({ showGaps });
+      await api.updateMe({ [key]: value });
     } catch (error) {
       if (user.value?.id === profile.id) {
-        user.value = { ...user.value, showGaps: profile.showGaps };
+        user.value = { ...user.value, [key]: profile[key] };
       }
       throw error;
     } finally {
-      savingShowGaps.value = false;
+      savingTrackerSettings[key] = false;
     }
   }
 
-  async function refreshShowGaps(): Promise<void> {
+  async function refreshTrackerSettings(): Promise<void> {
     const profile = user.value;
-    if (profile === null || savingShowGaps.value) return;
+    if (
+      profile === null ||
+      savingTrackerSettings.showGaps ||
+      savingTrackerSettings.recentTasksLimit
+    )
+      return;
     const fresh = await api.fetchCurrentUser();
-    if (user.value === profile && fresh?.id === profile.id && fresh.showGaps !== profile.showGaps) {
-      user.value = { ...profile, showGaps: fresh.showGaps };
+    if (user.value !== profile || fresh?.id !== profile.id) return;
+    const { showGaps, recentTasksLimit } = fresh;
+    if (showGaps !== profile.showGaps || recentTasksLimit !== profile.recentTasksLimit) {
+      user.value = { ...profile, showGaps, recentTasksLimit };
     }
   }
 
@@ -106,14 +116,14 @@ export const useSessionStore = defineStore("session", () => {
     unverified,
     isGuest,
     devSignInPending,
-    savingShowGaps,
+    savingTrackerSettings,
     ensureLoaded,
     signInAsTestUser,
     signOut,
     deleteAccount,
     changeLocale,
     changeReminderThreshold,
-    changeShowGaps,
-    refreshShowGaps,
+    changeTrackerSetting,
+    refreshTrackerSettings,
   };
 });

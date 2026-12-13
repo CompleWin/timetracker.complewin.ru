@@ -13,7 +13,7 @@ import { useSessionStore } from "./stores/session.ts";
 const { t } = useI18n();
 const route = useRoute();
 const session = useSessionStore();
-useAutoRefresh(session.refreshShowGaps);
+useAutoRefresh(session.refreshTrackerSettings);
 
 const onGuestLanding = computed(() => route.meta.landing === true && session.isGuest);
 

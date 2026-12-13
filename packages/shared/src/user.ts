@@ -2,6 +2,10 @@ import { z } from "zod";
 import { locales } from "./i18n/locale.ts";
 import { atLeastOneField } from "./patch.ts";
 
+export const DEFAULT_RECENT_TASKS_LIMIT = 10;
+export const RECENT_TASKS_LIMITS = [5, 10, 15, 20, 0] as const;
+const recentTasksLimit = z.literal(RECENT_TASKS_LIMITS);
+
 export const userSchema = z.object({
   id: z.string(),
   telegramId: z.number(),
@@ -13,6 +17,7 @@ export const userSchema = z.object({
   botCanMessage: z.boolean(),
   reminderThresholdMin: z.int(),
   showGaps: z.boolean(),
+  recentTasksLimit,
 });
 
 export type User = z.infer<typeof userSchema>;
@@ -63,6 +68,7 @@ export const updateMeBody = atLeastOneField(
     locale: z.enum(locales).optional(),
     reminderThresholdMin: reminderThresholdMin.optional(),
     showGaps: z.boolean().optional(),
+    recentTasksLimit: recentTasksLimit.optional(),
   }),
 );
 

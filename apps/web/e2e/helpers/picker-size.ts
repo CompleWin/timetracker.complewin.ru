@@ -5,7 +5,7 @@ export type Point = { x: number; y: number };
 
 export type Size = { width: number; height: number };
 
-export type StoredSize = { width: number; listHeight: number };
+export type StoredSize = { listHeight: number };
 
 type Box = Point & Size;
 
@@ -35,15 +35,6 @@ export function isInside(point: Point, box: Box): boolean {
   return insideX && insideY;
 }
 
-export async function leftEdge(locator: Locator): Promise<number> {
-  return (await boxOf(locator)).x;
-}
-
-export async function rightEdge(locator: Locator): Promise<number> {
-  const box = await boxOf(locator);
-  return box.x + box.width;
-}
-
 export async function bottomEdge(locator: Locator): Promise<number> {
   const box = await boxOf(locator);
   return box.y + box.height;
@@ -70,11 +61,22 @@ export async function expectPx(measure: () => Promise<number>, expected: number)
   await expect.poll(async () => snapped(await measure(), expected)).toBe(expected);
 }
 
-export async function expectSameEdge(
-  measureFirst: () => Promise<number>,
-  measureSecond: () => Promise<number>,
-): Promise<void> {
-  await expectPx(async () => (await measureFirst()) - (await measureSecond()), 0);
+export async function expectBox(locator: Locator, expected: Partial<Box>): Promise<void> {
+  for (const key of ["x", "y", "width", "height"] as const) {
+    const value = expected[key];
+    if (value !== undefined) await expectPx(async () => (await boxOf(locator))[key], value);
+  }
+}
+
+export function listHeight(page: Page): Promise<number> {
+  return pickerRegion(page).evaluate((panel) => {
+    const list = [...panel.querySelectorAll("*")].find(
+      (element) =>
+        ["auto", "scroll"].includes(getComputedStyle(element).overflowY) &&
+        element.scrollHeight > element.clientHeight,
+    );
+    return list?.clientHeight ?? 0;
+  });
 }
 
 export async function expectPanelSize(page: Page, expected: Size): Promise<void> {
@@ -143,11 +145,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function snappedStoredSize(stored: unknown, expected: StoredSize): unknown {
   if (!isRecord(stored)) return stored;
-  const { width, listHeight } = stored;
-  if (typeof width !== "number" || typeof listHeight !== "number") return stored;
+  const { listHeight } = stored;
+  if (typeof listHeight !== "number") return stored;
   return {
     ...stored,
-    width: snapped(width, expected.width),
     listHeight: snapped(listHeight, expected.listHeight),
   };
 }
