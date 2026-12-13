@@ -38,7 +38,8 @@ export function alreadyRunningButton(scope: Scope, title: string): Locator {
 export async function openPicker(page: Page, triggerName = PICKER_TRIGGER): Promise<void> {
   const trigger = pickerTrigger(page, triggerName);
   await trigger.click();
-  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(trigger).toBeHidden();
+  await expect(page.getByRole("region", { name: /^(Выбор задачи|Task picker)$/ })).toBeVisible();
 }
 
 export async function expectPickerClosed(page: Page): Promise<void> {

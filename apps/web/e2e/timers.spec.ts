@@ -5,6 +5,7 @@ import { clockIn, expectClockTicks, readClockSec } from "./helpers/clock.ts";
 import {
   expectPickerClosed,
   openPicker,
+  projectTree,
   startFromPicker,
   startTimerButton,
   stopTimerButton,
@@ -26,6 +27,7 @@ test.describe("таймеры на русском", () => {
     await page.goto("/");
     await expect(runningNow(page)).toHaveCount(0);
     await openPicker(page);
+    await button(projectTree(page), "Без проекта").click();
 
     await startTimerButton(page, "Anki").click();
 
@@ -84,6 +86,7 @@ test("21. пользователь с locale en видит в панели вы�
   await createTask(page, { title: "Anki" });
   await page.goto("/");
   await openPicker(page, ENGLISH_TRIGGER);
+  await button(page, "No project").click();
 
   await button(page, "Start timer: Anki").click();
 

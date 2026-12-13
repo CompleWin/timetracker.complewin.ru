@@ -3,8 +3,8 @@ import { createProject, createTask } from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { RUSSIAN_HEADLINE } from "./helpers/landing.ts";
 import { PHONE_VIEWPORT, expectNoHorizontalScroll } from "./helpers/layout.ts";
-import { openPicker, pickerTrigger, startTimerButton } from "./helpers/picker.ts";
-import { focusWithKeyboard, pageTitle } from "./helpers/ui.ts";
+import { openPicker, pickerTrigger, projectTree, startTimerButton } from "./helpers/picker.ts";
+import { button, focusWithKeyboard, pageTitle } from "./helpers/ui.ts";
 
 const PAPER = "rgb(243, 242, 242)";
 const PRIMARY = "rgb(18, 91, 58)";
@@ -126,6 +126,7 @@ test.describe("ширина окна 390 px", () => {
     await open(page, homeScreen);
 
     await openPicker(page);
+    await button(projectTree(page), "Спорт").click();
     await expect(startTimerButton(page, "Беговая дорожка")).toBeVisible();
 
     await expectNoHorizontalScroll(page);

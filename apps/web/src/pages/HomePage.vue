@@ -95,7 +95,7 @@ const projectsById = computed(
 );
 const activeProjects = computed(() => projects.value.filter((project) => !project.archived));
 
-const lastStartedTaskId = computed(() => recentTasks(tasks.value)[0]?.id ?? null);
+const lastStartedTaskId = computed(() => recentTasks(tasks.value, 1)[0]?.id ?? null);
 
 onMounted(reload);
 onMounted(loadNotionDatabases);

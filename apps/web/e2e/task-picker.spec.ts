@@ -104,7 +104,7 @@ test.describe("открытие и закрытие панели", () => {
 
     await trigger.click();
 
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(trigger).toBeHidden();
     await expect(taskSearch(page)).toHaveValue("");
     await expect(taskSearch(page)).toBeFocused();
 
@@ -129,7 +129,7 @@ test.describe("открытие и закрытие панели", () => {
 
     await page.keyboard.press("KeyN");
 
-    await expect(pickerTrigger(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(pickerTrigger(page)).toBeHidden();
     await expect(taskSearch(page)).toBeVisible();
     await expect(taskSearch(page)).toHaveValue("");
   });
@@ -140,7 +140,7 @@ test.describe("открытие и закрытие панели", () => {
 
     await pressNInRussianLayout(page);
 
-    await expect(pickerTrigger(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(pickerTrigger(page)).toBeHidden();
     await expect(taskSearch(page)).toHaveValue("");
   });
 
@@ -235,7 +235,7 @@ test.describe("контекстное меню задачи", () => {
 });
 
 test.describe("список при пустом поиске", () => {
-  test("24. в «Недавних» пять последних запущенных активных задач, свежие первыми, архивной нет", async ({
+  test("24. если активных задач меньше десяти, в «Недавних» видны все с сессиями, свежие первыми, архивной нет", async ({
     page,
   }) => {
     for (const [title, start, end] of recentStarts) {
@@ -249,10 +249,17 @@ test.describe("список при пустом поиске", () => {
 
     await openPicker(page);
 
-    await expectStartRows(recentGroup(page), ["Anki", "Зарядка", "Почта", "Отчёт", "Чтение"]);
+    await expectStartRows(recentGroup(page), [
+      "Anki",
+      "Зарядка",
+      "Почта",
+      "Отчёт",
+      "Чтение",
+      "Бег",
+    ]);
   });
 
-  test("25. в дереве «Проекты и задачи» строки «Спорт», «Учёба», «Языки», «Без проекта», архивного проекта нет, раскрыт только «Спорт»", async ({
+  test("25. в дереве «Проекты и задачи» строки «Спорт», «Учёба», «Языки», «Без проекта» свёрнуты, архивного проекта нет", async ({
     page,
   }) => {
     const sport = await createProject(page, { name: "Спорт" });
@@ -268,11 +275,10 @@ test.describe("список при пустом поиске", () => {
     await openPicker(page);
 
     const tree = projectTree(page);
-    const collapsed = ["Учёба", "Языки", "Без проекта"];
-    await expectTopToBottom(["Спорт", ...collapsed].map((name) => button(tree, name)));
+    const collapsed = ["Спорт", "Учёба", "Языки", "Без проекта"];
+    await expectTopToBottom(collapsed.map((name) => button(tree, name)));
     await expect(button(tree, "Старое")).toHaveCount(0);
-    await expect(button(tree, "Спорт")).toHaveAttribute("aria-expanded", "true");
-    await expect(startTimerButton(group(page, "Спорт"), "Бег")).toBeVisible();
+    await expect(startTimerButton(tree, "Бег")).toBeHidden();
     for (const name of collapsed) {
       await expect(button(tree, name)).toHaveAttribute("aria-expanded", "false");
     }
@@ -469,6 +475,7 @@ test.describe("строка задачи", () => {
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
     await openPicker(page);
+    await button(projectTree(page), "Без проекта").click();
 
     await link(page, "Открыть задачу: Anki").click();
 
@@ -508,5 +515,6 @@ test("34. «Создать», затем «Новая задача» закры�
 
   await expect(link(runningNow(page), "Anki")).toBeVisible();
   await openPicker(page);
+  await button(projectTree(page), "Без проекта").click();
   await expect(alreadyRunningButton(group(page, "Без проекта"), "Anki")).toBeVisible();
 });

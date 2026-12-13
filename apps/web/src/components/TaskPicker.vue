@@ -9,9 +9,15 @@ import {
   Search,
   Star,
 } from "@lucide/vue";
-import type { Project, SessionWithTask, Task } from "@stt/shared";
+import {
+  DEFAULT_RECENT_TASKS_LIMIT,
+  type Project,
+  type SessionWithTask,
+  type Task,
+} from "@stt/shared";
 import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useSessionStore } from "../stores/session.ts";
 import {
   canCreate,
   createTarget,
@@ -72,10 +78,12 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const session = useSessionStore();
 const query = ref("");
 const highlightedIndex = ref(0);
 const taskMenu = shallowRef<TaskMenu | null>(null);
 const searchField = useTemplateRef("searchField");
+const listWrapper = useTemplateRef("listWrapper");
 const list = useTemplateRef("list");
 const recentLabelId = useId();
 const treeLabelId = useId();
@@ -83,14 +91,16 @@ const foundLabelId = useId();
 const createCaptionId = useId();
 
 const branches = computed(() => projectBranches(props.projects, props.tasks));
-const toggledBranches = ref(new Map<string, boolean>());
+const expandedBranches = ref(new Set<string>());
 const projectsById = computed(
   () => new Map(props.projects.map((project) => [project.id, project])),
 );
 const searching = computed(() => isSearching(query.value));
 const search = computed(() => parseSearch(query.value));
 const pinned = computed(() => pinnedTasks(props.tasks));
-const recent = computed(() => recentTasks(props.tasks));
+const recent = computed(() =>
+  recentTasks(props.tasks, session.user?.recentTasksLimit ?? DEFAULT_RECENT_TASKS_LIMIT),
+);
 const found = computed(() => foundTasks(props.tasks, props.projects, search.value));
 const showCreate = computed(() => !props.selectionOnly && canCreate(search.value, found.value));
 const target = computed(() => createTarget(props.projects, search.value));
@@ -112,7 +122,7 @@ const entries = computed<PickerEntry[]>(() => {
     return [...found.value.map((task) => ({ key: `found:${task.id}`, task })), ...createEntry];
   }
   const treeEntries = branches.value
-    .filter((branch) => isExpanded(branch.key))
+    .filter((branch) => expandedBranches.value.has(branch.key))
     .flatMap((branch) => branch.tasks.map((task) => ({ key: `tree:${task.id}`, task })));
   return [...recent.value.map((task) => ({ key: `recent:${task.id}`, task })), ...treeEntries];
 });
@@ -125,7 +135,11 @@ const createItems = computed<MenuItem[]>(() => [
   { label: t("projects.new"), icon: FolderPlus, select: () => emit("newProject") },
 ]);
 
-watch(query, () => (highlightedIndex.value = 0));
+watch(query, async () => {
+  highlightedIndex.value = 0;
+  await nextTick();
+  resetListScroll();
+});
 watch(entries, (current) => {
   if (highlightedIndex.value >= current.length) highlightedIndex.value = 0;
 });
@@ -136,15 +150,13 @@ function projectOf(task: Task): Project | null {
   return projectsById.value.get(task.projectId ?? "") ?? null;
 }
 
-function isExpanded(key: string): boolean {
-  return toggledBranches.value.get(key) ?? key === branches.value[0]?.key;
-}
-
 function toggleBranch(key: string): void {
-  toggledBranches.value = new Map(toggledBranches.value).set(key, !isExpanded(key));
+  if (expandedBranches.value.has(key)) expandedBranches.value.delete(key);
+  else expandedBranches.value.add(key);
 }
 
 function highlight(key: string): void {
+  if (highlightedKey.value === key) return;
   const index = entries.value.findIndex((entry) => entry.key === key);
   if (index !== -1) highlightedIndex.value = index;
 }
@@ -176,13 +188,25 @@ function activateHighlighted(): void {
   else choose(entry.task);
 }
 
+function highlightedRow(): Element | null {
+  return list.value?.querySelector(`[data-entry="${highlightedKey.value}"]`) ?? null;
+}
+
+function resetListScroll(): void {
+  const scroller = props.selectionOnly ? listWrapper.value : list.value;
+  if (!scroller) return;
+  scroller.scrollTop = 0;
+  const row = highlightedRow();
+  if (!row) return;
+  const visibleBottom = scroller.getBoundingClientRect().top + scroller.clientHeight;
+  scroller.scrollTop = Math.max(0, row.getBoundingClientRect().bottom - visibleBottom);
+}
+
 async function moveHighlight(step: number): Promise<void> {
   const last = entries.value.length - 1;
   highlightedIndex.value = Math.min(Math.max(highlightedIndex.value + step, 0), Math.max(last, 0));
   await nextTick();
-  list.value
-    ?.querySelector(`[data-entry="${highlightedKey.value}"]`)
-    ?.scrollIntoView({ block: "nearest" });
+  highlightedRow()?.scrollIntoView({ block: "nearest" });
 }
 
 function onSearchKeydown(event: KeyboardEvent): void {
@@ -267,7 +291,8 @@ function selectTaskAction(action: TaskMenuAction): void {
           autocomplete="off"
           :aria-label="t('home.search')"
           :placeholder="t(selectionOnly ? 'picker.findPlaceholder' : 'picker.placeholder')"
-          class="h-12 w-full min-w-0 rounded-full border-2 border-primary bg-transparent pr-4 pl-11 text-input text-fg placeholder:text-fg-faint"
+          class="h-12 w-full min-w-0 rounded-full border-2 border-primary bg-transparent pr-4 pl-11 text-input text-ellipsis text-fg placeholder:text-fg-faint"
+          :class="{ 'max-md:pr-3 max-md:placeholder:text-meta': !selectionOnly }"
           @keydown="onSearchKeydown"
         />
       </div>
@@ -282,6 +307,7 @@ function selectTaskAction(action: TaskMenuAction): void {
     </div>
 
     <div
+      ref="listWrapper"
       :class="
         selectionOnly
           ? 'max-h-[min(400px,55vh)] min-h-0 overflow-y-auto overscroll-contain'
@@ -354,7 +380,7 @@ function selectTaskAction(action: TaskMenuAction): void {
               v-for="branch in branches"
               :key="branch.key"
               :branch
-              :expanded="isExpanded(branch.key)"
+              :expanded="expandedBranches.has(branch.key)"
               :selection-only
               @toggle="toggleBranch(branch.key)"
               @edit-project="(project) => emit('editProject', project)"
@@ -415,7 +441,7 @@ function selectTaskAction(action: TaskMenuAction): void {
             :data-entry="CREATE_KEY"
             class="mt-1 flex min-h-[46px] items-center gap-2 rounded-field px-3 transition-colors duration-150"
             :class="{ 'bg-primary-soft': highlightedKey === CREATE_KEY }"
-            @pointerenter="highlight(CREATE_KEY)"
+            @pointermove="highlight(CREATE_KEY)"
           >
             <button
               type="button"

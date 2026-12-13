@@ -1,26 +1,18 @@
 <script setup lang="ts">
-import { MoveDiagonal2 } from "@lucide/vue";
+import { MoveVertical } from "@lucide/vue";
 import { useId } from "vue";
 import { useI18n } from "vue-i18n";
-import { sameSize, type PickerSize } from "../picker-size.ts";
 import AppIconButton from "./ui/AppIconButton.vue";
 
-type Drag = { x: number; y: number; from: PickerSize };
+type Drag = { y: number; from: number };
 
 const KEY_STEP = 40;
 
-const KEY_DELTAS = new Map<string, PickerSize>([
-  ["ArrowRight", { width: KEY_STEP, listHeight: 0 }],
-  ["ArrowLeft", { width: -KEY_STEP, listHeight: 0 }],
-  ["ArrowDown", { width: 0, listHeight: KEY_STEP }],
-  ["ArrowUp", { width: 0, listHeight: -KEY_STEP }],
-]);
-
 const IGNORED_KEYS = new Set(["Enter", " "]);
 
-const props = defineProps<{ size: PickerSize }>();
+const props = defineProps<{ listHeight: number }>();
 const emit = defineEmits<{
-  resize: [next: PickerSize, save: boolean];
+  resize: [next: number, save: boolean];
   save: [];
   reset: [];
 }>();
@@ -29,34 +21,23 @@ const { t } = useI18n();
 const hintId = useId();
 let drag: Drag | null = null;
 
-function grow(delta: PickerSize): PickerSize {
-  return {
-    width: props.size.width + delta.width,
-    listHeight: props.size.listHeight + delta.listHeight,
-  };
-}
-
 function startDrag(event: PointerEvent): void {
   if (event.button !== 0 || !(event.currentTarget instanceof HTMLElement)) return;
   event.preventDefault();
   event.currentTarget.setPointerCapture(event.pointerId);
-  drag = { x: event.clientX, y: event.clientY, from: props.size };
+  drag = { y: event.clientY, from: props.listHeight };
 }
 
 function moveDrag(event: PointerEvent): void {
   if (drag === null) return;
-  const next = {
-    width: drag.from.width + event.clientX - drag.x,
-    listHeight: drag.from.listHeight + event.clientY - drag.y,
-  };
-  emit("resize", next, false);
+  emit("resize", drag.from + event.clientY - drag.y, false);
 }
 
 function endDrag(): void {
   if (drag === null) return;
   const from = drag.from;
   drag = null;
-  if (!sameSize(from, props.size)) emit("save");
+  if (from !== props.listHeight) emit("save");
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -69,10 +50,9 @@ function onKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     return;
   }
-  const delta = KEY_DELTAS.get(event.key);
-  if (delta === undefined) return;
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
   event.preventDefault();
-  emit("resize", grow(delta), true);
+  emit("resize", props.listHeight + (event.key === "ArrowDown" ? KEY_STEP : -KEY_STEP), true);
 }
 </script>
 
@@ -82,7 +62,7 @@ function onKeydown(event: KeyboardEvent): void {
       :label="t('picker.resize')"
       size="sm"
       :aria-describedby="hintId"
-      class="cursor-nwse-resize! touch-none select-none"
+      class="cursor-ns-resize! touch-none select-none"
       @pointerdown="startDrag"
       @pointermove="moveDrag"
       @pointerup="endDrag"
@@ -90,7 +70,7 @@ function onKeydown(event: KeyboardEvent): void {
       @dblclick="emit('reset')"
       @keydown="onKeydown"
     >
-      <MoveDiagonal2 :size="17" aria-hidden="true" />
+      <MoveVertical :size="17" aria-hidden="true" />
     </AppIconButton>
     <span :id="hintId" class="sr-only">{{ t("picker.resizeHint") }}</span>
   </span>

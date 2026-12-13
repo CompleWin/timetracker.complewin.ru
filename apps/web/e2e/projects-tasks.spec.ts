@@ -55,6 +55,7 @@ test("12. через «Создать» в панели выбора: проек
   await createTaskInDialog(page, "Anki", "Без проекта");
 
   await openPicker(page);
+  await button(projectTree(page), "Спорт").click();
   await expect(alreadyRunningButton(group(page, "Спорт"), "Беговая дорожка")).toBeVisible();
   await button(projectTree(page), "Без проекта").click();
   await expect(alreadyRunningButton(group(page, "Без проекта"), "Anki")).toBeVisible();
@@ -82,6 +83,7 @@ test("14. «Изменить задачу» на странице «Anki» с п
 
   await page.goto("/");
   await openPicker(page);
+  await button(projectTree(page), "Спорт").click();
   await expect(startTimerButton(group(page, "Спорт"), "Anki")).toBeVisible();
   await expect(button(projectTree(page), "Без проекта")).toHaveCount(0);
 });
@@ -113,6 +115,7 @@ test("15. «В архив» в меню «Действия с проектом �
   await expect(button(page, "Вернуть Спорт")).toHaveCount(0);
   await page.goto("/");
   await openPicker(page);
+  await button(projectTree(page), "Спорт").click();
   await expect(startTimerButton(group(page, "Спорт"), "Беговая дорожка")).toBeVisible();
 });
 

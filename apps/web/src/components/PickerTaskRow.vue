@@ -61,7 +61,7 @@ function openContext(event: MouseEvent): void {
     :data-entry="entryKey"
     class="flex min-h-[42px] items-center gap-1 rounded-field pr-1 transition-colors duration-150"
     :class="[nested ? 'pl-10' : 'pl-3', highlighted ? 'bg-surface-page' : '']"
-    @pointerenter="emit('hover')"
+    @pointermove="emit('hover')"
     @contextmenu="openContext"
   >
     <button

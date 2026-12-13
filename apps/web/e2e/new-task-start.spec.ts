@@ -76,6 +76,7 @@ test.describe("диалог «Новая задача» запускает за�
     await expect(link(running, "Отчёт")).toBeVisible();
     await expect(stopTimerButton(running, "Отчёт")).toBeVisible();
     await openPicker(page);
+    await button(projectTree(page), "Без проекта").click();
     await expect(alreadyRunningButton(group(page, "Без проекта"), "Отчёт")).toBeVisible();
   });
 
@@ -91,6 +92,7 @@ test.describe("диалог «Новая задача» запускает за�
     await expect(link(running, "Отчёт")).toBeVisible();
     await expect(textOf(running, "Спорт")).toBeVisible();
     await openPicker(page);
+    await button(projectTree(page), "Спорт").click();
     await expect(alreadyRunningButton(group(page, "Спорт"), "Отчёт")).toBeVisible();
     expect(await listTasks(page)).toMatchObject([{ title: "Отчёт", projectId: sport.id }]);
   });
@@ -131,6 +133,7 @@ test.describe("диалог «Новая задача» запускает за�
     await expect(running).toBeVisible();
     await expect(link(running, "Отчёт")).toHaveCount(0);
     await openPicker(page);
+    await button(projectTree(page), "Без проекта").click();
     await expect(startTimerButton(group(page, "Без проекта"), "Отчёт")).toBeVisible();
     expect(await activeTimers(page)).toHaveLength(MAX_RUNNING_TIMERS);
     expect(await listTasks(page)).toContainEqual(
@@ -171,6 +174,7 @@ test.describe("«Изменить задачу» меняет проект за�
     await expectHeaderProject(page, anki, "Спорт", "Без проекта");
     await expect.poll(() => getTask(page, anki.id)).toMatchObject({ projectId: sport.id });
     await openTreeOnHome(page);
+    await button(projectTree(page), "Спорт").click();
     await expect(startTimerButton(group(page, "Спорт"), "Anki")).toBeVisible();
   });
 
@@ -186,6 +190,7 @@ test.describe("«Изменить задачу» меняет проект за�
 
     await expectHeaderProject(page, run, "Учёба", "Спорт");
     await openTreeOnHome(page);
+    await button(projectTree(page), "Спорт").click();
     await expect(textOf(group(page, "Спорт"), "В проекте пока нет задач")).toBeVisible();
     await expect(startTimerButton(group(page, "Спорт"), "Бег")).toHaveCount(0);
     await button(projectTree(page), "Учёба").click();
