@@ -15,9 +15,12 @@ export type SyncOutcome = {
 const LOCK_PREFIX = "stt-offline-sync:";
 const CHANNEL_NAME = "stt-offline-sync";
 
+type QueueChangeSource = "local" | "server";
+
 type SyncChannelMessage = {
   type: "changed";
   userId: string;
+  source: QueueChangeSource;
 };
 
 let channel: BroadcastChannel | null = null;
@@ -28,21 +31,23 @@ function syncChannel(): BroadcastChannel | null {
   return channel;
 }
 
-export function broadcastQueueChange(userId: string): void {
+export function broadcastQueueChange(userId: string, source: QueueChangeSource = "local"): void {
   try {
-    syncChannel()?.postMessage({ type: "changed", userId } satisfies SyncChannelMessage);
+    syncChannel()?.postMessage({ type: "changed", userId, source } satisfies SyncChannelMessage);
   } catch {
     return;
   }
 }
 
-export function listenQueueChanges(listener: (userId: string) => void): () => void {
+export function listenQueueChanges(
+  listener: (userId: string, source: QueueChangeSource) => void,
+): () => void {
   const ch = syncChannel();
   if (ch === null) return () => undefined;
   const handler = (event: MessageEvent<unknown>): void => {
     const data = event.data as Partial<SyncChannelMessage> | null;
     if (data?.type === "changed" && typeof data.userId === "string") {
-      listener(data.userId);
+      listener(data.userId, data.source === "server" ? "server" : "local");
     }
   };
   ch.addEventListener("message", handler);
@@ -119,14 +124,10 @@ async function syncUserQueue(
     if (step.kind === "failed") {
       await putQueueRecord({ ...record, status: "failed", failure: step.failure });
       blockedTargets.add(target);
-      changed = true;
-      await onProgress();
-      broadcastQueueChange(userId);
-      continue;
     }
     changed = true;
     await onProgress();
-    broadcastQueueChange(userId);
+    broadcastQueueChange(userId, "server");
   }
 
   return {

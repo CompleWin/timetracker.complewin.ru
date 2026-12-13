@@ -12,7 +12,7 @@ import {
 } from "@stt/shared";
 import { defineStore } from "pinia";
 import { computed, ref, shallowRef } from "vue";
-import { isOnline, onReconnect } from "../connection.ts";
+import { isOnline, markOnline, onReconnect } from "../connection.ts";
 import {
   deleteQueueRecords,
   deleteUserData,
@@ -123,8 +123,9 @@ export const useOfflineStore = defineStore("offline", () => {
     onReconnect(() => {
       if (ownerUserId.value !== null && !authPaused.value) void flushQueue();
     });
-    listenQueueChanges((changedUserId) => {
+    listenQueueChanges((changedUserId, source) => {
       if (changedUserId !== ownerUserId.value) return;
+      if (source === "server" && navigator.onLine) markOnline();
       void reloadQueueFromDb().then(() => {
         syncVersion.value += 1;
       });
