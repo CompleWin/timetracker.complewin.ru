@@ -83,6 +83,7 @@ const query = ref("");
 const highlightedIndex = ref(0);
 const taskMenu = shallowRef<TaskMenu | null>(null);
 const searchField = useTemplateRef("searchField");
+const listWrapper = useTemplateRef("listWrapper");
 const list = useTemplateRef("list");
 const recentLabelId = useId();
 const treeLabelId = useId();
@@ -134,7 +135,11 @@ const createItems = computed<MenuItem[]>(() => [
   { label: t("projects.new"), icon: FolderPlus, select: () => emit("newProject") },
 ]);
 
-watch(query, () => (highlightedIndex.value = 0));
+watch(query, async () => {
+  highlightedIndex.value = 0;
+  await nextTick();
+  resetListScroll();
+});
 watch(entries, (current) => {
   if (highlightedIndex.value >= current.length) highlightedIndex.value = 0;
 });
@@ -151,6 +156,7 @@ function toggleBranch(key: string): void {
 }
 
 function highlight(key: string): void {
+  if (highlightedKey.value === key) return;
   const index = entries.value.findIndex((entry) => entry.key === key);
   if (index !== -1) highlightedIndex.value = index;
 }
@@ -182,13 +188,25 @@ function activateHighlighted(): void {
   else choose(entry.task);
 }
 
+function highlightedRow(): Element | null {
+  return list.value?.querySelector(`[data-entry="${highlightedKey.value}"]`) ?? null;
+}
+
+function resetListScroll(): void {
+  const scroller = props.selectionOnly ? listWrapper.value : list.value;
+  if (!scroller) return;
+  scroller.scrollTop = 0;
+  const row = highlightedRow();
+  if (!row) return;
+  const visibleBottom = scroller.getBoundingClientRect().top + scroller.clientHeight;
+  scroller.scrollTop = Math.max(0, row.getBoundingClientRect().bottom - visibleBottom);
+}
+
 async function moveHighlight(step: number): Promise<void> {
   const last = entries.value.length - 1;
   highlightedIndex.value = Math.min(Math.max(highlightedIndex.value + step, 0), Math.max(last, 0));
   await nextTick();
-  list.value
-    ?.querySelector(`[data-entry="${highlightedKey.value}"]`)
-    ?.scrollIntoView({ block: "nearest" });
+  highlightedRow()?.scrollIntoView({ block: "nearest" });
 }
 
 function onSearchKeydown(event: KeyboardEvent): void {
@@ -289,6 +307,7 @@ function selectTaskAction(action: TaskMenuAction): void {
     </div>
 
     <div
+      ref="listWrapper"
       :class="
         selectionOnly
           ? 'max-h-[min(400px,55vh)] min-h-0 overflow-y-auto overscroll-contain'
@@ -422,7 +441,7 @@ function selectTaskAction(action: TaskMenuAction): void {
             :data-entry="CREATE_KEY"
             class="mt-1 flex min-h-[46px] items-center gap-2 rounded-field px-3 transition-colors duration-150"
             :class="{ 'bg-primary-soft': highlightedKey === CREATE_KEY }"
-            @pointerenter="highlight(CREATE_KEY)"
+            @pointermove="highlight(CREATE_KEY)"
           >
             <button
               type="button"

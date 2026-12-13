@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { DEFAULT_RECENT_TASKS_LIMIT, RECENT_TASKS_LIMITS, type User } from "@stt/shared";
-import { computed, ref, useId } from "vue";
+import { DEFAULT_RECENT_TASKS_LIMIT, RECENT_TASKS_LIMITS } from "@stt/shared";
+import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { NetworkError } from "../api.ts";
 import { isOnline } from "../connection.ts";
@@ -12,7 +12,6 @@ import AppIsland from "./ui/AppIsland.vue";
 const { t } = useI18n();
 const session = useSessionStore();
 const titleId = useId();
-const limitError = ref(false);
 const limitOptions = computed(() =>
   RECENT_TASKS_LIMITS.map((value) => ({
     value,
@@ -25,15 +24,6 @@ async function changeShowGaps(showGaps: boolean): Promise<void> {
     await session.changeTrackerSetting("showGaps", showGaps);
   } catch (error) {
     if (!(error instanceof NetworkError)) throw error;
-  }
-}
-
-async function changeLimit(limit: User["recentTasksLimit"]): Promise<void> {
-  limitError.value = false;
-  try {
-    await session.changeTrackerSetting("recentTasksLimit", limit);
-  } catch (error) {
-    limitError.value = !(error instanceof NetworkError);
   }
 }
 </script>
@@ -54,10 +44,11 @@ async function changeLimit(limit: User["recentTasksLimit"]): Promise<void> {
       :legend="t('trackerSettings.recentTasksLimit')"
       :options="limitOptions"
       :disabled="!isOnline || session.savingTrackerSettings.recentTasksLimit"
+      restore-focus
       class="mt-5 disabled:opacity-50 max-md:[&_label]:min-h-11 disabled:[&_label]:cursor-not-allowed"
-      @update:model-value="changeLimit"
+      @update:model-value="session.changeTrackerSetting('recentTasksLimit', $event)"
     />
-    <p v-if="limitError" role="alert" class="mt-2 text-meta text-danger-ink">
+    <p v-if="session.recentTasksLimitError" role="alert" class="mt-2 text-meta text-danger-ink">
       {{ t("trackerSettings.saveError") }}
     </p>
   </AppIsland>
