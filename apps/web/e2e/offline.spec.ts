@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openAccountMenu } from "./helpers/account-menu.ts";
 import { addLocalSession, afternoonZone, localInput, loginInZone } from "./helpers/afternoon.ts";
 import { createProject, createTask, startTimer } from "./helpers/api.ts";
+import { queueBanner, STATUS_OFFLINE_EMPTY } from "./helpers/offline-queue.ts";
 import {
   openPicker,
   pickerTrigger,
@@ -22,7 +23,6 @@ import { urlMatching } from "./helpers/url.ts";
 type ButtonState = { enabled: boolean };
 
 const ZONE = afternoonZone();
-const OFFLINE_TEXT = "Нет соединения. Данные обновятся, когда сеть вернётся.";
 const TITLE = "Anki";
 const RECONNECT_TIMEOUT_MS = 10_000;
 const CONNECTED_NOTION = {
@@ -54,7 +54,7 @@ const CONNECTED_NOTION = {
 test.use({ timezoneId: ZONE.timezoneId });
 
 function offlineBanner(page: Page): Locator {
-  return page.getByRole("status").filter({ hasText: OFFLINE_TEXT });
+  return queueBanner(page, STATUS_OFFLINE_EMPTY);
 }
 
 async function openHomeUnderServiceWorker(page: Page): Promise<void> {
@@ -110,6 +110,7 @@ test("1. без сети видна плашка пустой очереди, д
   await context.setOffline(true);
 
   await expect(offlineBanner(page)).toBeVisible();
+  await expect(offlineBanner(page)).toHaveText(STATUS_OFFLINE_EMPTY);
   await expectButtons(availableOffline, { enabled: true });
   await expect(hideGap).toBeDisabled();
 
@@ -144,8 +145,8 @@ test("1. без сети в панели выбора выключены «Со�
     });
   });
 
-  await createProject(page, { name: "Спорт" });
-  const task = await createTask(page, { title: TITLE });
+  const project = await createProject(page, { name: "Спорт" });
+  const task = await createTask(page, { title: TITLE, projectId: project.id });
   await addLocalSession(page, ZONE, task.id, { start: "09:00", end: "09:30" });
   await page.goto("/");
 
@@ -164,11 +165,15 @@ test("1. без сети в панели выбора выключены «Со�
   await expect(addFromNotion).toBeVisible();
   await taskSearch(page).fill("Новая офлайн");
   await expect(button(page, "Создать «Новая офлайн»")).toBeVisible();
-  await taskSearch(page).fill("");
-  await page.keyboard.press("Escape");
 
   online = false;
   await context.setOffline(true);
+
+  await expect(button(page, "Создать «Новая офлайн»")).toBeHidden();
+  await taskSearch(page).fill("");
+  await expectButtons([createButton, pinAnki, projectActions], { enabled: false });
+  await expect(addFromNotion).toBeHidden();
+  await page.keyboard.press("Escape");
 
   await sessionBlock(page, TITLE, "09:00–09:30").click();
   await expect(button(sessionDialog, "Удалить")).toBeDisabled();
@@ -177,9 +182,9 @@ test("1. без сети в панели выбора выключены «Со�
 
   await openPicker(page);
   await expectButtons([createButton, pinAnki, projectActions], { enabled: false });
-  await expect(addFromNotion).toHaveCount(0);
+  await expect(addFromNotion).toBeHidden();
   await taskSearch(page).fill("Новая офлайн");
-  await expect(button(page, "Создать «Новая офлайн»")).toHaveCount(0);
+  await expect(button(page, "Создать «Новая офлайн»")).toBeHidden();
   await taskSearch(page).fill("");
   await page.keyboard.press("Escape");
 

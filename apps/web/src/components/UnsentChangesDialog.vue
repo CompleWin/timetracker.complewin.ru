@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import { formatDate, formatSessionRange, formatTime, type Session } from "@stt/shared";
+import { CircleAlert } from "@lucide/vue";
+import {
+  elapsedSec,
+  formatDate,
+  formatDateTime,
+  formatSessionRange,
+  formatTime,
+  tc,
+  type Session,
+} from "@stt/shared";
 import { computed, ref } from "vue";
-import { I18nT, useI18n } from "vue-i18n";
+import { useI18n } from "vue-i18n";
 import { isOnline } from "../connection.ts";
 import { currentLocale } from "../i18n.ts";
 import type { UnsentItemView } from "../offline/projection.ts";
@@ -9,10 +18,11 @@ import type { EditedSession } from "../session-form.ts";
 import { useOfflineStore } from "../stores/offline.ts";
 import { useSessionStore } from "../stores/session.ts";
 import SessionDialog from "./SessionDialog.vue";
+import UnsentChangeHeader from "./UnsentChangeHeader.vue";
+import UnsentSessionPreview from "./UnsentSessionPreview.vue";
 import AppButton from "./ui/AppButton.vue";
 import AppConfirmDialog from "./ui/AppConfirmDialog.vue";
 import AppModal from "./ui/AppModal.vue";
-import ProjectMarker from "./ui/ProjectMarker.vue";
 
 const emit = defineEmits<{ close: [] }>();
 
@@ -27,17 +37,67 @@ const retryingId = ref<string | null>(null);
 const timeZone = computed(() => sessionStore.user?.timezone ?? null);
 const locale = computed(() => currentLocale());
 
-function itemDate(item: UnsentItemView): string {
-  return formatDate(item.startedAt, timeZone.value, locale.value);
+function overlapDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const remaining = seconds % 60;
+  const parts: string[] = [];
+  if (minutes > 0) parts.push(tc(locale.value, "unsent.overlapMinutes", minutes));
+  if (remaining > 0 || minutes === 0) {
+    parts.push(tc(locale.value, "unsent.overlapSeconds", remaining));
+  }
+  return parts.join(" ");
 }
 
-function itemStart(item: UnsentItemView): string {
-  return formatTime(item.startedAt, timeZone.value);
+function rejectionReason(item: UnsentItemView): string {
+  const task = item.taskTitle;
+  if (item.overlap === undefined) return t(item.reasonKey, { task });
+
+  const { attempted, conflictingSession } = item.overlap;
+  const startMs = Math.max(
+    Date.parse(attempted.startedAt),
+    Date.parse(conflictingSession.startedAt),
+  );
+  const endMs = Math.min(
+    attempted.endedAt === null ? Infinity : Date.parse(attempted.endedAt),
+    conflictingSession.endedAt === null ? Infinity : Date.parse(conflictingSession.endedAt),
+  );
+  const start = new Date(startMs).toISOString();
+  if (endMs === Infinity) {
+    return t("unsent.overlapSince", { task, start: formatTime(start, timeZone.value) });
+  }
+  const end = new Date(endMs).toISOString();
+  return t("unsent.overlap", {
+    task,
+    duration: overlapDuration(elapsedSec(start, endMs)),
+    range: formatSessionRange(start, end, timeZone.value, locale.value),
+  });
 }
 
-function itemRange(item: UnsentItemView): string {
-  if (item.endedAt === null) return "";
-  return formatSessionRange(item.startedAt, item.endedAt, timeZone.value, locale.value);
+function discardNote(item: UnsentItemView): string {
+  const isNewSession = item.record.kind === "create" || item.record.kind === "start";
+  return t(isNewSession ? "unsent.discardNewSession" : "unsent.discardSessionEdit");
+}
+
+function keptSessionNote(item: UnsentItemView): string {
+  const session = item.overlap?.conflictingSession;
+  if (session === undefined) return "";
+  const task = item.taskTitle;
+  const zone = timeZone.value;
+  const language = locale.value;
+  if (session.endedAt === null) {
+    return t("unsent.keepRunningSession", { task, start: formatTime(session.startedAt, zone) });
+  }
+  const sameDay =
+    formatDate(session.startedAt, zone, language) === formatDate(session.endedAt, zone, language);
+  return t("unsent.keepLoggedSession", {
+    task,
+    start: sameDay
+      ? formatTime(session.startedAt, zone)
+      : formatDateTime(session.startedAt, zone, language),
+    end: sameDay
+      ? formatTime(session.endedAt, zone)
+      : formatDateTime(session.endedAt, zone, language),
+  });
 }
 
 function syntheticSession(item: UnsentItemView): Session {
@@ -82,10 +142,26 @@ async function confirmDiscard(): Promise<void> {
     v-if="confirmingItem !== null"
     :title="t('unsent.discardQuestion')"
     :confirm-label="t('unsent.discard')"
+    size="wide"
     @close="confirmingItem = null"
     @confirm="confirmDiscard"
   >
-    {{ t("unsent.discardNote") }}
+    <template #content>
+      <div class="flex flex-col gap-4">
+        <div class="flex flex-col gap-2 rounded-panel border border-line bg-surface-muted p-4">
+          <UnsentChangeHeader :item="confirmingItem" :time-zone />
+          <UnsentSessionPreview
+            :session="confirmingItem"
+            :time-zone
+            class="flex-wrap items-center gap-x-3 gap-y-1"
+          />
+        </div>
+        <div class="space-y-2 text-body wrap-anywhere text-fg-muted">
+          <p>{{ discardNote(confirmingItem) }}</p>
+          <p v-if="confirmingItem.overlap">{{ keptSessionNote(confirmingItem) }}</p>
+        </div>
+      </div>
+    </template>
   </AppConfirmDialog>
 
   <SessionDialog
@@ -99,52 +175,73 @@ async function confirmDiscard(): Promise<void> {
     @saved="fixingItem = null"
   />
 
-  <AppModal :title="t('unsent.title')" wide @close="emit('close')">
+  <AppModal :title="t('unsent.title')" size="large" @close="emit('close')">
     <ul class="flex flex-col gap-3">
       <li
         v-for="item in offline.unsentItems"
         :key="item.id"
-        class="flex flex-col gap-2 rounded-panel border border-line bg-surface-muted p-4"
+        class="flex min-w-0 flex-col gap-3 rounded-panel border border-line bg-surface-muted p-4 md:gap-4 md:p-5"
       >
-        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <ProjectMarker v-if="item.project" :color="item.project.color" :size="8" />
-          <span class="text-body font-semibold break-words text-fg">{{ item.taskTitle }}</span>
-          <span aria-hidden="true" class="text-meta text-fg-faint">{{ t("meta.separator") }}</span>
-          <span class="font-code text-meta text-fg-subtle">{{ itemDate(item) }}</span>
-          <I18nT
-            v-if="item.endedAt === null"
-            keypath="sessions.runningRange"
-            tag="span"
-            scope="global"
-            class="font-code text-meta whitespace-nowrap"
-          >
-            <template #start>{{ itemStart(item) }}</template>
-            <template #running>
-              <span class="text-primary">{{ t("sessions.running") }}</span>
-            </template>
-          </I18nT>
-          <span v-else class="font-code text-meta whitespace-nowrap text-fg">
-            {{ itemRange(item) }}
-          </span>
+        <UnsentChangeHeader :item :time-zone />
+        <div
+          v-if="item.overlap"
+          class="grid grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)] gap-3 md:gap-6"
+        >
+          <div class="flex min-w-0 flex-col gap-1">
+            <p class="text-caps wrap-anywhere text-fg-subtle uppercase">
+              {{ t("unsent.onDevice") }}
+            </p>
+            <UnsentSessionPreview
+              :session="{ ...item.overlap.attempted, note: item.note }"
+              :time-zone
+              class="flex-col gap-1"
+            />
+          </div>
+          <div class="bg-line" aria-hidden="true" />
+          <div class="flex min-w-0 flex-col gap-1">
+            <p class="text-caps wrap-anywhere text-fg-subtle uppercase">{{ t("unsent.inLog") }}</p>
+            <UnsentSessionPreview
+              :session="item.overlap.conflictingSession"
+              :time-zone
+              class="flex-col gap-1"
+            />
+          </div>
         </div>
-        <p
-          v-if="item.note !== ''"
-          class="text-small break-words whitespace-pre-wrap text-fg-muted"
-          v-text="item.note"
+        <UnsentSessionPreview
+          v-else
+          :session="item"
+          :time-zone
+          class="flex-col gap-y-0.5 md:flex-row md:flex-wrap md:items-center md:gap-x-3"
         />
-        <p class="text-small text-danger-ink">{{ t(item.reasonKey) }}</p>
-        <div class="flex flex-wrap items-center gap-2 pt-1">
-          <AppButton variant="outline-primary" size="sm" @click="fixingItem = item">
-            {{ t("unsent.fix") }}
-          </AppButton>
-          <AppButton
-            variant="outline-gray"
-            size="sm"
-            :disabled="!isOnline || retryingId === item.id"
-            @click="retry(item)"
-          >
-            {{ t("unsent.retry") }}
-          </AppButton>
+        <div class="flex items-start gap-2 text-small">
+          <CircleAlert
+            :size="16"
+            :stroke-width="3.2"
+            class="mt-[2.5px] shrink-0 text-danger-ink"
+            aria-hidden="true"
+          />
+          <div class="min-w-0 space-y-0.5 wrap-anywhere text-fg-muted">
+            <p class="font-semibold text-danger-ink">{{ rejectionReason(item) }}</p>
+            <p v-if="item.reasonKey === 'sessions.error.overlap'">{{ t("unsent.fixOverlap") }}</p>
+            <p v-else-if="item.reasonKey === 'unsent.error.taskArchived'">
+              {{ t("unsent.retryArchived") }}
+            </p>
+          </div>
+        </div>
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between md:gap-2">
+          <div class="grid min-w-0 grid-cols-2 gap-2 md:flex md:flex-wrap">
+            <AppButton variant="outline-primary" size="sm" @click="fixingItem = item">
+              {{ t("unsent.fix") }}
+            </AppButton>
+            <AppButton
+              variant="outline-gray"
+              size="sm"
+              :disabled="!isOnline || retryingId === item.id"
+              @click="retry(item)"
+            >
+              {{ t("unsent.retry") }}
+            </AppButton>
+          </div>
           <AppButton variant="ghost-danger" size="sm" @click="confirmingItem = item">
             {{ t("unsent.discard") }}
           </AppButton>

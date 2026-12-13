@@ -40,10 +40,10 @@ type PageFetchResponse = {
   body: unknown;
 };
 
-export const STATUS_OFFLINE_EMPTY = "Нет соединения. Данные обновятся, когда сеть вернётся.";
+export const STATUS_OFFLINE_EMPTY = "Нет соединения. Данные обновятся, когда сеть вернется.";
 export const STATUS_OFFLINE_SAVED = "Нет соединения. Изменения сохранены на устройстве.";
 export const STATUS_SENDING = "Отправляем изменения";
-export const STATUS_RETRY = "Не удалось отправить изменения. Попробуем ещё раз.";
+export const STATUS_RETRY = "Не удалось отправить изменения. Попробуем еще раз.";
 export const STATUS_FAILED = "Не все изменения отправлены";
 export const SYNC_TIMEOUT_MS = 10_000;
 

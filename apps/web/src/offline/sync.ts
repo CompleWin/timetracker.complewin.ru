@@ -225,7 +225,11 @@ function classifyError(error: unknown): DeliveryStep {
   }
   return {
     kind: "failed",
-    failure: { code: error.code ?? "failed", fields: error.fields },
+    failure: {
+      code: error.code ?? "failed",
+      fields: error.fields,
+      ...(error.code === "overlap" && error.overlap !== undefined && { overlap: error.overlap }),
+    },
   };
 }
 

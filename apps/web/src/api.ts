@@ -7,6 +7,7 @@ import {
   notionPropertiesResponse,
   projectResponse,
   projectsResponse,
+  sessionOverlapSchema,
   sessionResponse,
   sessionsResponse,
   sessionsWithTaskResponse,
@@ -30,6 +31,7 @@ import {
   type NotionDatabaseProperties,
   type Project,
   type Session,
+  type SessionOverlap,
   type SessionWithTask,
   type StartTimerBody,
   type StopSessionBody,
@@ -66,7 +68,11 @@ const errorResponse = z.object({
   error: z.object({
     code: z.string(),
     details: z
-      .object({ fields: z.record(z.string(), z.string()).optional(), name: z.string().optional() })
+      .object({
+        fields: z.record(z.string(), z.string()).optional(),
+        name: z.string().optional(),
+        overlap: sessionOverlapSchema.optional().catch(undefined),
+      })
       .optional(),
   }),
 });
@@ -75,6 +81,7 @@ type ErrorBody = {
   code: string | undefined;
   fields: string[];
   propertyName?: string;
+  overlap?: SessionOverlap;
 };
 
 export class HttpError extends Error {
@@ -84,6 +91,7 @@ export class HttpError extends Error {
     readonly fields: string[] = [],
     readonly propertyName?: string,
     readonly retryAfterMs?: number,
+    readonly overlap?: SessionOverlap,
   ) {
     super(`Request failed with status ${status}`);
   }
@@ -333,9 +341,9 @@ async function request(
   const response = await send(method, path, body, options);
   rememberServerNow(response.headers.get(SERVER_NOW_HEADER), sentAtMs, Date.now());
   if (!response.ok) {
-    const { code, fields, propertyName } = await errorBody(response);
+    const { code, fields, propertyName, overlap } = await errorBody(response);
     const retryAfterMs = parseRetryAfterMs(response.headers.get(RETRY_AFTER_HEADER));
-    throw new HttpError(response.status, code, fields, propertyName, retryAfterMs);
+    throw new HttpError(response.status, code, fields, propertyName, retryAfterMs, overlap);
   }
   return response.status === 204 ? null : response.json();
 }
@@ -377,5 +385,10 @@ async function errorBody(response: Response): Promise<ErrorBody> {
   const parsed = errorResponse.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) return { code: undefined, fields: [] };
   const { code, details } = parsed.data.error;
-  return { code, fields: Object.keys(details?.fields ?? {}), propertyName: details?.name };
+  return {
+    code,
+    fields: Object.keys(details?.fields ?? {}),
+    propertyName: details?.name,
+    overlap: details?.overlap,
+  };
 }

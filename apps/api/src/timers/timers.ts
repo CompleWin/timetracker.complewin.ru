@@ -38,7 +38,7 @@ export async function startTimer(
   await requireActiveTask(db, userId, taskId);
   await ensureCanStart(db, userId, taskId);
   if (startedAt !== undefined) {
-    await ensureNoOverlap(db, taskId, { startedAt: effectiveStart, endedAt: null });
+    await ensureNoOverlap(db, userId, taskId, { startedAt: effectiveStart, endedAt: null });
   }
   const runId = crypto.randomUUID();
   const resumed = await resumeRecentSession(db, userId, taskId, effectiveStart, runId);

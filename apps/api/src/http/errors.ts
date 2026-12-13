@@ -1,3 +1,4 @@
+import type { SessionOverlap } from "@stt/shared";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -27,6 +28,7 @@ export type FieldErrors = Record<string, string>;
 type ErrorDetails = {
   fields?: FieldErrors;
   sessionId?: string;
+  overlap?: SessionOverlap;
   name?: string;
   databaseId?: string;
   taskId?: string;
@@ -67,8 +69,11 @@ export const taskArchived = () =>
 export const tooManyRunning = () =>
   new ApiError(409, "too_many_running", "Too many timers are running");
 
-export const overlap = (sessionId: string) =>
-  new ApiError(409, "overlap", "The session overlaps another session of this task", { sessionId });
+export const overlap = (sessionId: string, comparison: SessionOverlap) =>
+  new ApiError(409, "overlap", "The session overlaps another session of this task", {
+    sessionId,
+    overlap: comparison,
+  });
 
 export const notionReauthRequired = () =>
   new ApiError(409, "notion_reauth_required", "Notion needs to be reconnected");

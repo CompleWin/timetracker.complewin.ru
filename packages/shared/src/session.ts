@@ -21,6 +21,18 @@ export const sessionSchema = z.object({
 
 export type Session = z.infer<typeof sessionSchema>;
 
+const sessionIntervalSchema = z.object({
+  startedAt: isoDateTime,
+  endedAt: isoDateTime.nullable(),
+});
+
+export const sessionOverlapSchema = z.object({
+  attempted: sessionIntervalSchema,
+  conflictingSession: sessionIntervalSchema.extend({ note: z.string() }),
+});
+
+export type SessionOverlap = z.infer<typeof sessionOverlapSchema>;
+
 export const sessionWithTaskSchema = sessionSchema.extend({
   task: z.object({
     id: z.string(),

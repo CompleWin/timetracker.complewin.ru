@@ -40,6 +40,7 @@ import {
 } from "./helpers/service-worker.ts";
 import { returnToTab, sessionBlock, timeline } from "./helpers/timeline.ts";
 import { button, dialog, field, runningNow, textOf } from "./helpers/ui.ts";
+import { urlMatching } from "./helpers/url.ts";
 
 const ZONE = afternoonZone();
 const MUTATION_METHODS = new Set(["POST", "PATCH", "PUT"]);
@@ -388,22 +389,41 @@ test.describe("Повторы, потеря ответа и изоляция а�
       note: "Потерянный ответ",
     });
 
-    let droppedOnce = false;
-    await context.route("**/api/**", async (route) => {
-      if (!droppedOnce && MUTATION_METHODS.has(route.request().method())) {
-        droppedOnce = true;
-        await route.fetch();
-        await route.abort("failed");
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+
+    const attempts: { key: string | undefined; status: number }[] = [];
+    const firstResponseLost = deferred();
+    let dropResponse = true;
+    await context.route(urlMatching(`/api/tasks/${anki.id}/sessions`), async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") {
+        await route.continue();
         return;
       }
-      await route.continue();
+      const loseResponse = dropResponse;
+      dropResponse = false;
+      if (!loseResponse) await firstResponseLost.promise;
+      try {
+        const response = await route.fetch();
+        attempts.push({ key: request.headers()["idempotency-key"], status: response.status() });
+        if (loseResponse) await route.abort("failed");
+        else await route.fulfill({ response });
+      } finally {
+        if (loseResponse) firstResponseLost.resolve();
+      }
     });
 
     await context.setOffline(false);
     await returnToTab(page);
     await returnToTab(secondTab);
 
-    await expect.poll(() => droppedOnce, { timeout: SYNC_TIMEOUT_MS }).toBe(true);
+    await expect
+      .poll(() => attempts.length, { timeout: SYNC_TIMEOUT_MS })
+      .toBeGreaterThanOrEqual(2);
+    const first = attempts[0];
+    expect(first?.key).toBeTruthy();
+    expect(first?.status).toBe(201);
+    for (const attempt of attempts.slice(1)) expect(attempt).toEqual(first);
     await expectNoQueueBanner(page);
     await expectNoQueueBanner(secondTab);
 
@@ -436,13 +456,11 @@ test.describe("Повторы, потеря ответа и изоляция а�
 
     let failWith503 = true;
     let firstAttempt = true;
-    const sendingStarted = deferred();
     const releaseFirstAttempt = deferred();
-    await context.route("**/api/**", async (route) => {
-      if (failWith503 && MUTATION_METHODS.has(route.request().method())) {
+    await context.route(urlMatching(`/api/tasks/${anki.id}/sessions`), async (route) => {
+      if (failWith503 && route.request().method() === "POST") {
         if (firstAttempt) {
           firstAttempt = false;
-          sendingStarted.resolve();
           await releaseFirstAttempt.promise;
         }
         await route.fulfill({
@@ -458,23 +476,24 @@ test.describe("Повторы, потеря ответа и изоляция а�
       await route.continue();
     });
 
-    await context.setOffline(false);
-    await sendingStarted.promise;
-    await expectQueueBanner(page, STATUS_SENDING);
+    try {
+      await context.setOffline(false);
+      await expectQueueBanner(page, STATUS_SENDING);
+    } finally {
+      releaseFirstAttempt.resolve();
+    }
 
-    releaseFirstAttempt.resolve();
     await expectQueueBanner(page, STATUS_RETRY);
 
     await page.reload();
     await expect(sessionBlock(page, anki.title, "09:00–09:30")).toBeVisible();
-    const beforeRecovery = await page.request.get(`/api/tasks/${anki.id}/sessions`);
-    expect(await beforeRecovery.json()).toMatchObject({ sessions: [] });
+    expect(await getTaskSessionsWithDuration(page, anki.id)).toEqual([]);
 
     failWith503 = false;
+    await expect
+      .poll(() => getTaskSessionsWithDuration(page, anki.id), { timeout: SYNC_TIMEOUT_MS })
+      .toMatchObject([{ startedAt: utcIso("09:00"), endedAt: utcIso("09:30"), note: "После 503" }]);
     await expectNoQueueBanner(page);
-    expect(await getTaskSessionsWithDuration(page, anki.id)).toMatchObject([
-      { startedAt: utcIso("09:00"), endedAt: utcIso("09:30"), note: "После 503" },
-    ]);
   });
 
   test("11. запоздалое обновление страницы с сервера не затирает более свежую локальную заметку", async ({
@@ -484,56 +503,57 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const anki = await createTask(page, { title: "Anki" });
     const running = await startTimer(page, anki.id);
+    const run = await createTask(page, { title: "Бег" });
+    await editSessionById(page, running.id, { note: "Прежняя заметка" });
     await page.goto("/");
-    await expect(textOf(runningNow(page), anki.title)).toBeVisible();
+    const activeRegion = runningNow(page);
+    const noteButton = button(activeRegion, "Написать заметку: Anki");
+    const noteField = activeRegion.getByLabel("Заметка: Anki", { exact: true });
+    const savedMark = textOf(activeRegion, "Сохранено");
+    await expect(noteButton).toHaveText("Прежняя заметка");
+    await expect(textOf(activeRegion, run.title)).toBeHidden();
+    await startTimer(page, run.id);
 
-    let holdStaleGet = true;
-    let holdMutations = true;
-    const staleGetCaptured = deferred();
+    let staleGetCaptured = false;
     const releaseStaleGet = deferred();
-    const staleGetDelivered = deferred();
-    const releaseMutations = deferred();
+    const releaseNoteSave = deferred();
 
-    await context.route("**/api/**", async (route) => {
-      const request = route.request();
-      const pathname = new URL(request.url()).pathname;
-      if (holdStaleGet && request.method() === "GET" && pathname === "/api/timers/active") {
-        holdStaleGet = false;
-        const response = await route.fetch();
-        staleGetCaptured.resolve();
-        await releaseStaleGet.promise;
-        await route.fulfill({ response });
-        staleGetDelivered.resolve();
-        return;
-      }
-      if (holdMutations && MUTATION_METHODS.has(request.method())) {
-        await releaseMutations.promise;
-      }
+    await context.route(urlMatching("/api/timers/active"), async (route) => {
+      const response = await route.fetch();
+      staleGetCaptured = true;
+      await releaseStaleGet.promise;
+      await route.fulfill({ response });
+    });
+    await context.route(urlMatching(`/api/sessions/${running.id}`), async (route) => {
+      if (route.request().method() === "PATCH") await releaseNoteSave.promise;
       await route.continue();
     });
 
-    await returnToTab(page);
-    await staleGetCaptured.promise;
+    const newNote = "Свежая локальная заметка";
+    try {
+      await returnToTab(page);
+      await expect.poll(() => staleGetCaptured, { timeout: SYNC_TIMEOUT_MS }).toBe(true);
+      await noteButton.click();
+      await noteField.fill(newNote);
+      await expect(savedMark).toBeHidden();
 
-    const activeRegion = runningNow(page);
-    await button(activeRegion, "Написать заметку: Anki").click();
-    const noteField = activeRegion.getByLabel("Заметка: Anki", { exact: true });
-    await noteField.fill("Свежая локальная заметка");
+      releaseStaleGet.resolve();
+      await expect(textOf(activeRegion, run.title)).toBeVisible();
+      await expect(noteField).toHaveValue(newNote);
+      await expect(savedMark).toBeHidden();
 
-    releaseStaleGet.resolve();
-    await staleGetDelivered.promise;
+      releaseNoteSave.resolve();
+      await expect(savedMark).toBeVisible({ timeout: SYNC_TIMEOUT_MS });
+      await noteField.press("Enter");
+      await expect(noteButton).toHaveText(newNote);
+    } finally {
+      releaseStaleGet.resolve();
+      releaseNoteSave.resolve();
+    }
 
-    await expect(noteField).toHaveValue("Свежая локальная заметка");
-    await page.keyboard.press("Enter");
-    await expect(button(activeRegion, "Написать заметку: Anki")).toHaveText(
-      "Свежая локальная заметка",
-    );
-
-    holdMutations = false;
-    releaseMutations.resolve();
     await expect
       .poll(() => getTaskSessionsWithDuration(page, anki.id), { timeout: SYNC_TIMEOUT_MS })
-      .toMatchObject([{ id: running.id, note: "Свежая локальная заметка" }]);
+      .toMatchObject([{ id: running.id, note: newNote }]);
   });
 
   test("12. при 401 очередь сохраняется, другой пользователь не видит данные и не шлёт запросы первого, повторный вход владельца отправляет один раз", async ({

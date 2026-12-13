@@ -1,5 +1,5 @@
 import type { Session, UpdateSessionBody } from "@stt/shared";
-import { and, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { timeEntries, timerRuns } from "../db/schema.ts";
 import { notFound, overlap, validationError, type FieldErrors } from "../http/errors.ts";
@@ -38,7 +38,7 @@ export async function addSession(
   await requireActiveTask(db, userId, taskId);
   const times = { startedAt: new Date(interval.startedAt), endedAt: new Date(interval.endedAt) };
   ensureValidTimes(times, times, now);
-  await ensureNoOverlap(db, taskId, times);
+  await ensureNoOverlap(db, userId, taskId, times);
   const [row] = await db
     .insert(timeEntries)
     .values({ id: crypto.randomUUID(), userId, taskId, ...times, note, runId: null })
@@ -80,7 +80,7 @@ export async function updateSession(
     endedAt: nextEndedAt ?? current.endedAt,
   };
   ensureValidTimes(times, changes, now);
-  await ensureNoOverlap(db, current.taskId, times, id);
+  await ensureNoOverlap(db, userId, current.taskId, times, id);
 
   const [row] = await db
     .update(timeEntries)
@@ -145,15 +145,22 @@ function timeErrors(
 
 export async function ensureNoOverlap(
   db: Database,
+  userId: string,
   taskId: string,
   { startedAt, endedAt }: SessionTimes,
   exceptId?: string,
 ): Promise<void> {
   const [blocking] = await db
-    .select({ id: timeEntries.id })
+    .select({
+      id: timeEntries.id,
+      startedAt: timeEntries.startedAt,
+      endedAt: timeEntries.endedAt,
+      note: timeEntries.note,
+    })
     .from(timeEntries)
     .where(
       and(
+        eq(timeEntries.userId, userId),
         eq(timeEntries.taskId, taskId),
         liveEntries,
         exceptId === undefined ? undefined : ne(timeEntries.id, exceptId),
@@ -161,8 +168,18 @@ export async function ensureNoOverlap(
         or(isNull(timeEntries.endedAt), gt(timeEntries.endedAt, startedAt)),
       ),
     )
+    .orderBy(asc(timeEntries.startedAt), asc(timeEntries.id))
     .limit(1);
-  if (blocking !== undefined) throw overlap(blocking.id);
+  if (blocking !== undefined) {
+    throw overlap(blocking.id, {
+      attempted: { startedAt: startedAt.toISOString(), endedAt: endedAt?.toISOString() ?? null },
+      conflictingSession: {
+        startedAt: blocking.startedAt.toISOString(),
+        endedAt: blocking.endedAt?.toISOString() ?? null,
+        note: blocking.note,
+      },
+    });
+  }
 }
 
 function isAfter(time: Date | undefined, now: Date): boolean {

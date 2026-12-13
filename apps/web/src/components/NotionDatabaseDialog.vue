@@ -262,7 +262,7 @@ function invalidTimeField(error: unknown): boolean {
 
 <template>
   <AppModal
-    wide
+    size="wide"
     :title="t(isNew ? 'notionDatabases.add' : 'notionDatabases.settings')"
     :close-disabled="saving"
     @close="emit('close')"

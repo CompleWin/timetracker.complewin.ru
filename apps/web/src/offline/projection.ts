@@ -17,6 +17,7 @@ export type UnsentItemView = {
   endedAt: string | null;
   note: string;
   reasonKey: MessageKey;
+  overlap: QueueFailure["overlap"];
   canFix: boolean;
   record: QueueRecord;
 };
@@ -276,60 +277,45 @@ export function toUnsentView(
   const projectId = task?.projectId ?? record.projectId;
   const project = projectId === null ? null : (projectsById.get(projectId) ?? null);
   const taskTitle = task?.title ?? record.taskTitle;
-  const reasonKey = unsentErrorKey(record.failure);
-  if (record.kind === "start") {
-    return {
-      id: record.id,
-      taskId: record.taskId,
-      taskTitle,
-      project,
-      startedAt: record.startedAt,
-      endedAt: null,
-      note: record.note,
-      reasonKey,
-      canFix: true,
-      record,
-    };
-  }
-  if (record.kind === "create") {
-    return {
-      id: record.id,
-      taskId: record.taskId,
-      taskTitle,
-      project,
-      startedAt: record.startedAt,
-      endedAt: record.endedAt,
-      note: record.note,
-      reasonKey,
-      canFix: true,
-      record,
-    };
-  }
-  if (record.kind === "stop") {
-    return {
-      id: record.id,
-      taskId: record.taskId,
-      taskTitle,
-      project,
-      startedAt: record.startedAt,
-      endedAt: record.stoppedAt,
-      note: record.note,
-      reasonKey,
-      canFix: true,
-      record,
-    };
-  }
-  return {
+  const common = {
     id: record.id,
     taskId: record.taskId,
     taskTitle,
     project,
+    reasonKey: unsentErrorKey(record.failure),
+    overlap: record.failure?.overlap,
+    canFix: true,
+    record,
+  };
+  if (record.kind === "start") {
+    return {
+      ...common,
+      startedAt: record.startedAt,
+      endedAt: null,
+      note: record.note,
+    };
+  }
+  if (record.kind === "create") {
+    return {
+      ...common,
+      startedAt: record.startedAt,
+      endedAt: record.endedAt,
+      note: record.note,
+    };
+  }
+  if (record.kind === "stop") {
+    return {
+      ...common,
+      startedAt: record.startedAt,
+      endedAt: record.stoppedAt,
+      note: record.note,
+    };
+  }
+  return {
+    ...common,
     startedAt: record.changes.startedAt ?? record.baseStartedAt,
     endedAt: record.changes.endedAt ?? record.baseEndedAt,
     note: record.changes.note ?? record.baseNote,
-    reasonKey,
-    canFix: true,
-    record,
   };
 }
 

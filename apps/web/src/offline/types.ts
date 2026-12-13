@@ -4,6 +4,7 @@ import type {
   Project,
   Session,
   SessionFieldEditedAt,
+  SessionOverlap,
   SessionWithTask,
   Task,
   User,
@@ -26,6 +27,7 @@ export type QueueStatus = "pending" | "failed";
 export type QueueFailure = {
   code: string;
   fields: string[];
+  overlap?: SessionOverlap;
 };
 
 type QueueRecordBase = {
