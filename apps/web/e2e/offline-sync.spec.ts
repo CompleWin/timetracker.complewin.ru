@@ -28,6 +28,7 @@ import {
 } from "./helpers/offline-queue.ts";
 import {
   openPicker,
+  pickerTrigger,
   projectTree,
   startFromPicker,
   startTimerButton,
@@ -39,7 +40,16 @@ import {
   SERVICE_WORKER_TEST_TIMEOUT_MS,
 } from "./helpers/service-worker.ts";
 import { returnToTab, sessionBlock, timeline } from "./helpers/timeline.ts";
-import { button, dialog, field, runningNow, textOf } from "./helpers/ui.ts";
+import {
+  button,
+  dialog,
+  field,
+  heading,
+  island,
+  region,
+  runningNow,
+  textOf,
+} from "./helpers/ui.ts";
 import { urlMatching } from "./helpers/url.ts";
 
 const ZONE = afternoonZone();
@@ -136,6 +146,7 @@ test.describe("Разрешение конфликтов с двух устро�
     const anki = await createTask(page, { title: "Anki" });
     await startTimer(page, anki.id);
     await page.goto("/");
+    await expect(stopTimerButton(runningNow(page), anki.title)).toBeVisible();
 
     await context.setOffline(true);
     await stopTaskTimer(secondDevice, anki.id);
@@ -162,9 +173,11 @@ test.describe("Разрешение конфликтов с двух устро�
     const anki = await createTask(page, { title: "Anki" });
     const created = await addLocalSession(page, ZONE, anki.id, { start: "10:00", end: "10:20" });
     await page.goto("/");
+    const savedBlock = sessionBlock(page, anki.title, "10:00–10:20");
+    await expect(savedBlock).toBeVisible();
 
     await context.setOffline(true);
-    await sessionBlock(page, anki.title, "10:00–10:20").click();
+    await savedBlock.click();
     const form = dialog(page, "Сессия");
     await field(form, "Начало").fill(localInput(ZONE, "09:55"));
     await field(form, "Заметка").fill("План");
@@ -196,12 +209,14 @@ test.describe("Разрешение конфликтов с двух устро�
     const anki = await createTask(page, { title: "Anki" });
     const created = await addLocalSession(page, ZONE, anki.id, { start: "10:00", end: "10:20" });
     await page.goto("/");
+    const savedBlock = sessionBlock(page, anki.title, "10:00–10:20");
+    await expect(savedBlock).toBeVisible();
 
     await context.setOffline(true);
     await editSessionById(secondDevice, created.id, { note: "Итог" });
     await waitRealMs(1_500);
 
-    await sessionBlock(page, anki.title, "10:00–10:20").click();
+    await savedBlock.click();
     const form = dialog(page, "Сессия");
     await field(form, "Начало").fill(localInput(ZONE, "09:55"));
     await field(form, "Заметка").fill("План");
@@ -231,6 +246,8 @@ test.describe("Разрешение конфликтов с двух устро�
     const running = await startTimer(page, anki.id);
     await editSessionById(page, running.id, { startedAt: localIso(ZONE, "10:00") });
     await page.goto("/");
+    await expect(stopTimerButton(runningNow(page), anki.title)).toBeVisible();
+    await expect(sessionBlock(page, anki.title, "10:00–идёт")).toBeVisible();
 
     await context.setOffline(true);
     await stopTimerButton(runningNow(page), anki.title).click();
@@ -376,9 +393,13 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
+    await expect(pickerTrigger(page)).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
     await expect(button(page, "Добавить вручную")).toBeVisible();
     const secondTab = await context.newPage();
     await secondTab.goto("/");
+    await expect(pickerTrigger(secondTab)).toBeVisible();
+    await expect(textOf(island(secondTab, "Сводка за сегодня"), "0 сессий")).toBeVisible();
     await expect(button(secondTab, "Добавить вручную")).toBeVisible();
 
     await context.setOffline(true);
@@ -445,6 +466,8 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
+    await expect(pickerTrigger(page)).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
     await addManualSessionOnHome(page, ZONE, {
@@ -506,12 +529,12 @@ test.describe("Повторы, потеря ответа и изоляция а�
     const run = await createTask(page, { title: "Бег" });
     await editSessionById(page, running.id, { note: "Прежняя заметка" });
     await page.goto("/");
-    const activeRegion = runningNow(page);
+    const activeRegion = page.getByRole("region", { name: /^Сейчас ид(?:ёт|ут · 2)$/ });
     const noteButton = button(activeRegion, "Написать заметку: Anki");
     const noteField = activeRegion.getByLabel("Заметка: Anki", { exact: true });
     const savedMark = textOf(activeRegion, "Сохранено");
     await expect(noteButton).toHaveText("Прежняя заметка");
-    await expect(textOf(activeRegion, run.title)).toBeHidden();
+    await expect(textOf(activeRegion, run.title)).toHaveCount(0);
     await startTimer(page, run.id);
 
     let staleGetCaptured = false;
@@ -538,7 +561,9 @@ test.describe("Повторы, потеря ответа и изоляция а�
       await expect(savedMark).toBeHidden();
 
       releaseStaleGet.resolve();
-      await expect(textOf(activeRegion, run.title)).toBeVisible();
+      const bothTimers = region(page, "Сейчас идут · 2");
+      await expect(heading(bothTimers, "Сейчас идут · 2")).toBeVisible();
+      await expect(textOf(bothTimers, run.title)).toBeVisible();
       await expect(noteField).toHaveValue(newNote);
       await expect(savedMark).toBeHidden();
 
@@ -564,6 +589,8 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await setTimeZone(page, ZONE.timezoneId);
     const secretTask = await createTask(page, { title: "Секретная задача" });
     await page.goto("/");
+    await expect(pickerTrigger(page)).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
     await startFromPicker(page, secretTask.title);
@@ -630,6 +657,8 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const task = await createTask(page, { title: "Личная задача" });
     await page.goto("/");
+    await expect(pickerTrigger(page)).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
     await addManualSessionOnHome(page, ZONE, {

@@ -64,6 +64,7 @@ type EditedFields = {
 };
 
 type NoteFlusher = () => Promise<void>;
+type LiveNote = { text: string; confirmed: boolean };
 
 export const useOfflineStore = defineStore("offline", () => {
   const ownerUserId = ref<string | null>(null);
@@ -75,7 +76,7 @@ export const useOfflineStore = defineStore("offline", () => {
   const storageError = ref(false);
   const unsentOpen = ref(false);
   const syncVersion = ref(0);
-  const liveNotes = ref<Record<string, string>>({});
+  const liveNotes = shallowRef<Record<string, LiveNote>>({});
 
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
@@ -330,7 +331,18 @@ export const useOfflineStore = defineStore("offline", () => {
       );
       return;
     }
-    liveNotes.value = { ...liveNotes.value, [sessionId]: note };
+    liveNotes.value = { ...liveNotes.value, [sessionId]: { text: note, confirmed: false } };
+  }
+
+  function confirmLiveNote(sessionId: string, text: string): void {
+    liveNotes.value = { ...liveNotes.value, [sessionId]: { text, confirmed: true } };
+    syncVersion.value += 1;
+  }
+
+  function clearRefreshedNotes(notesAtStart: Record<string, LiveNote>): void {
+    const notes = Object.entries(liveNotes.value);
+    const remaining = notes.filter(([id, note]) => !note.confirmed || notesAtStart[id] !== note);
+    if (remaining.length !== notes.length) liveNotes.value = Object.fromEntries(remaining);
   }
 
   function hasPendingNote(sessionId: string): boolean {
@@ -768,6 +780,8 @@ export const useOfflineStore = defineStore("offline", () => {
     unsentOpen,
     syncVersion,
     liveNotes,
+    confirmLiveNote,
+    clearRefreshedNotes,
     tasksById,
     projectsById,
     activateUser,

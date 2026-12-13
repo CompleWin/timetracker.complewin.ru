@@ -25,7 +25,7 @@ import {
   unsentDialog,
   unsentItem,
 } from "./helpers/offline-queue.ts";
-import { openPicker, startFromPicker } from "./helpers/picker.ts";
+import { openPicker, pickerTrigger, startFromPicker } from "./helpers/picker.ts";
 import { boxOf, expectBox, expectPx, widthOf } from "./helpers/picker-size.ts";
 import {
   isControlledByServiceWorker,
@@ -34,7 +34,7 @@ import {
 } from "./helpers/service-worker.ts";
 import { openTaskPage } from "./helpers/task-page.ts";
 import { sessionBlock } from "./helpers/timeline.ts";
-import { button, dialog, field, island, textOf } from "./helpers/ui.ts";
+import { button, dialog, field, heading, island, textOf } from "./helpers/ui.ts";
 
 const ZONE = afternoonZone();
 const CYRILLIC = /[А-Яа-яЁё]/;
@@ -105,6 +105,9 @@ test("14. сравнение пересечения и подтверждени�
   await page.goto("/");
   await reloadOnceServiceWorkerIsActive(page);
   expect(await isControlledByServiceWorker(page)).toBe(true);
+  const summary = island(page, "Сводка за сегодня");
+  await expect(pickerTrigger(page)).toBeVisible();
+  await expect(textOf(summary, "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
   await addManualSessionOnHome(page, ZONE, {
@@ -132,7 +135,6 @@ test("14. сравнение пересечения и подтверждени�
   await expect
     .poll(() => getTaskSessionsWithDuration(page, run.id), { timeout: SYNC_TIMEOUT_MS })
     .toMatchObject([{ startedAt: utcIso("10:00"), endedAt: utcIso("10:20"), note: "Пробежка" }]);
-  const summary = island(page, "Сводка за сегодня");
   await expect(sessionBlock(page, anki.title, LOGGED_INTERVAL)).toBeVisible();
   await expect(sessionBlock(page, anki.title, LOCAL_INTERVAL)).toHaveCount(0);
   await expect(textOf(summary, "50 мин")).toBeVisible();
@@ -240,6 +242,8 @@ test("15. карточка архивной задачи показывает л
   const run = await createTask(page, { title: "Бег" });
   const localNote = "Пробежка в парке";
   await page.goto("/");
+  await expect(pickerTrigger(page)).toBeVisible();
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
   await addManualSessionOnHome(page, ZONE, {
@@ -287,6 +291,8 @@ test("15. повторный отказ обновляет причину и н�
     note: "Бег утром",
   });
   await page.goto("/");
+  await expect(pickerTrigger(page)).toBeVisible();
+  await expect(sessionBlock(page, run.title, "08:00–08:30")).toBeVisible();
 
   await context.setOffline(true);
   await addManualSessionOnHome(page, ZONE, {
@@ -315,8 +321,8 @@ test("15. повторный отказ обновляет причину и н�
   await expectQueueBanner(page, STATUS_FAILED);
 
   const modal = await openUnsentDialog(page);
-  const ankiItem = unsentItem(modal, anki.title, run.title);
-  const runItem = unsentItem(modal, run.title, anki.title);
+  const ankiItem = unsentItem(modal, anki.title);
+  const runItem = unsentItem(modal, run.title);
   await expect(ankiItem).toBeVisible();
   await expect(runItem).toBeVisible();
   await expect(ankiItem).toContainText("Запись Anki");
@@ -361,8 +367,8 @@ test("15. повторный отказ обновляет причину и н�
   await expectQueueBanner(page, STATUS_FAILED);
 
   const reloadedModal = await openUnsentDialog(page);
-  const reloadedAnki = unsentItem(reloadedModal, anki.title, run.title);
-  const reloadedRun = unsentItem(reloadedModal, run.title, anki.title);
+  const reloadedAnki = unsentItem(reloadedModal, anki.title);
+  const reloadedRun = unsentItem(reloadedModal, run.title);
   await expect(reloadedAnki).toBeVisible();
   await expect(reloadedAnki).toContainText("Запись Anki");
   await expect(reloadedRun).toBeVisible();
@@ -400,6 +406,8 @@ test("14, 15. для отклоненного офлайн-таймера в «�
   await loginBothDevices(page, secondDevice);
   const anki = await createTask(page, { title: "Anki" });
   await page.goto("/");
+  await expect(pickerTrigger(page)).toBeVisible();
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
   await startFromPicker(page, anki.title);
@@ -421,6 +429,8 @@ test("14, 15. при ширине 390 px сравнение в двух коло
   const anki = await createTask(page, { title: "Anki" });
   const localNote = "Повторил слова из вчерашнего урока и записал примеры для следующего занятия.";
   await page.goto("/");
+  await expect(pickerTrigger(page)).toBeVisible();
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
   await addManualSessionOnHome(page, ZONE, {
@@ -491,6 +501,8 @@ test("14, 15. при locale en плашка и диалог неотправле
   await loginBothDevices(page, secondDevice, "en");
   const anki = await createTask(page, { title: "Anki" });
   await page.goto("/");
+  await expect(pickerTrigger(page, ENGLISH_TRIGGER)).toBeVisible();
+  await expect(heading(page, "Today's summary")).toBeVisible();
 
   await context.setOffline(true);
   const banner = page.getByRole("status").filter({ hasText: /\S/ });

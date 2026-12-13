@@ -172,7 +172,7 @@ function applyLiveNotes(sessions: SessionWithTask[]): SessionWithTask[] {
   if (Object.keys(notes).length === 0) return sessions;
   return sessions.map((session) => {
     const live = notes[session.id];
-    return live === undefined ? session : { ...session, note: live };
+    return live === undefined ? session : { ...session, note: live.text };
   });
 }
 
@@ -184,8 +184,9 @@ function hydrateFromSnapshot(): void {
   serverRunning.value = snap.activeSessions;
   if (snap.lastDay !== null) {
     const savedDay = snap.lastDay.day;
-    pastDay.value =
-      savedDay.from !== today.value.from || savedDay.to !== today.value.to ? savedDay : undefined;
+    if (!isOnline.value && (savedDay.from !== today.value.from || savedDay.to !== today.value.to)) {
+      pastDay.value = savedDay;
+    }
     serverWeekSessions.value = snap.lastDay.weekSessions;
     serverTodaySessions.value = snap.lastDay.todaySessions;
     hiddenGaps.value = snap.lastDay.hiddenGaps;
@@ -219,10 +220,12 @@ function moveWeek(direction: -1 | 1): void {
 }
 
 async function reload(): Promise<void> {
-  await Promise.all([reloadOverview(), reloadDays()]);
+  const liveNotes = offline.liveNotes;
+  const [overviewLoaded, daysLoaded] = await Promise.all([reloadOverview(), reloadDays()]);
+  if (overviewLoaded && daysLoaded) offline.clearRefreshedNotes(liveNotes);
 }
 
-async function reloadOverview(): Promise<void> {
+async function reloadOverview(): Promise<boolean> {
   const reloadNumber = ++latestReload;
   try {
     const [nextProjects, nextTasks, nextRunning] = await Promise.all([
@@ -230,7 +233,7 @@ async function reloadOverview(): Promise<void> {
       api.fetchTasks("false"),
       api.fetchActiveSessions(),
     ]);
-    if (reloadNumber !== latestReload) return;
+    if (reloadNumber !== latestReload) return false;
     projects.value = nextProjects;
     tasks.value = nextTasks;
     serverRunning.value = nextRunning;
@@ -238,17 +241,18 @@ async function reloadOverview(): Promise<void> {
     if (account.user !== null) {
       offline.saveHomeOverview(account.user, nextProjects, nextTasks, nextRunning);
     }
+    return true;
   } catch (error) {
     if (error instanceof api.HttpError && error.status === 401) {
       offline.pauseForUnauthorized();
-      return;
+      return false;
     }
-    if (error instanceof api.NetworkError) return;
+    if (error instanceof api.NetworkError) return false;
     throw error;
   }
 }
 
-async function reloadDays(): Promise<void> {
+async function reloadDays(): Promise<boolean> {
   const reloadNumber = ++latestDayReload;
   const day = selectedDay.value;
   const current = today.value;
@@ -260,7 +264,7 @@ async function reloadDays(): Promise<void> {
       api.fetchHiddenGaps(day.from, day.to),
       isToday.value ? undefined : api.fetchPeriodSessions(current.from, current.to),
     ]);
-    if (reloadNumber !== latestDayReload) return;
+    if (reloadNumber !== latestDayReload) return false;
     serverWeekSessions.value = sessions;
     const nextToday = currentSessions ?? startedIn(current, sessions);
     serverTodaySessions.value = nextToday;
@@ -280,17 +284,18 @@ async function reloadDays(): Promise<void> {
         nextGaps,
       );
     }
+    return true;
   } catch (error) {
     if (error instanceof api.HttpError && error.status === 401) {
       offline.pauseForUnauthorized();
-      return;
+      return false;
     }
     if (reloadNumber === latestDayReload) failedDay.value = day;
     if (
       error instanceof api.NetworkError ||
       (error instanceof api.HttpError && error.status >= 500)
     ) {
-      return;
+      return false;
     }
     throw error;
   }

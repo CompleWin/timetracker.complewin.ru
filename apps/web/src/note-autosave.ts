@@ -23,6 +23,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
   let savedText = initial.note;
   let pendingSave: ReturnType<typeof setTimeout> | undefined;
   let inFlightCount = 0;
+  let editedAt: string;
 
   const unregister = offline.registerNoteFlusher(initial.id, flush);
 
@@ -30,13 +31,15 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
     const session = getSession();
     saved.value = false;
     clearTimeout(pendingSave);
-    if (text === savedText) {
+    if (
+      text === savedText &&
+      inFlightCount === 0 &&
+      offline.liveNotes[session.id]?.confirmed !== false
+    ) {
       pendingSave = undefined;
-      if (inFlightCount === 0 && !offline.hasPendingNote(session.id)) {
-        offline.setLiveNote(session.id, null);
-      }
       return;
     }
+    editedAt = new Date(serverNowMs()).toISOString();
     offline.setLiveNote(session.id, text);
     pendingSave = setTimeout(() => {
       void save();
@@ -74,58 +77,64 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
     pendingSave = undefined;
     const session = getSession();
     const text = note.value;
-    if (text === savedText && !offline.hasPendingNote(session.id)) return;
-    const editedAt = new Date(serverNowMs()).toISOString();
+    const sentEditedAt = editedAt;
+    const draft = offline.liveNotes[session.id];
+    const userId = offline.ownerUserId;
+    if (userId === null) return;
     const idempotencyKey = crypto.randomUUID();
+    const isCurrentDraft = () =>
+      offline.ownerUserId === userId &&
+      offline.liveNotes[session.id] === draft &&
+      note.value === text;
+
+    async function saveOffline(): Promise<void> {
+      if (offline.ownerUserId !== userId) return;
+      try {
+        await offline.enqueueEdit(
+          session,
+          session.task,
+          { note: text },
+          { note: sentEditedAt },
+          idempotencyKey,
+        );
+        if (isCurrentDraft()) {
+          savedText = text;
+          saved.value = false;
+          offline.setLiveNote(session.id, null);
+        }
+      } catch (error) {
+        if (error instanceof StorageWriteError && offline.ownerUserId === userId) {
+          offline.reportStorageError();
+          saved.value = false;
+        }
+      }
+    }
+
     inFlightCount += 1;
     try {
       if (!isOnline.value || isLocalId(session.id) || offline.hasPendingNote(session.id)) {
-        await enqueueOfflineNote(session, text, editedAt, idempotencyKey);
+        await saveOffline();
         return;
       }
       try {
-        await api.updateSession(
+        const updated = await api.updateSession(
           session.id,
-          { note: text, fieldEditedAt: { note: editedAt } },
+          { note: text, fieldEditedAt: { note: sentEditedAt } },
           { idempotencyKey },
         );
-        savedText = text;
-        if (note.value === text) {
-          offline.setLiveNote(session.id, null);
-          saved.value = true;
+        if (isCurrentDraft()) {
+          savedText = updated.note;
+          offline.confirmLiveNote(session.id, updated.note);
+          note.value = updated.note;
+          saved.value = updated.note === text;
         }
       } catch (error) {
         if (isRetryableError(error)) {
-          await enqueueOfflineNote(session, text, editedAt, idempotencyKey);
+          await saveOffline();
         }
       }
     } finally {
       inFlightCount -= 1;
-    }
-  }
-
-  async function enqueueOfflineNote(
-    session: SessionWithTask,
-    text: string,
-    editedAt: string,
-    idempotencyKey: string,
-  ): Promise<void> {
-    try {
-      await offline.enqueueEdit(
-        session,
-        session.task,
-        { note: text },
-        { note: editedAt },
-        idempotencyKey,
-      );
-      savedText = text;
-      saved.value = false;
-      if (note.value === text) offline.setLiveNote(session.id, null);
-    } catch (error) {
-      if (error instanceof StorageWriteError) {
-        offline.reportStorageError();
-        saved.value = false;
-      }
     }
   }
 

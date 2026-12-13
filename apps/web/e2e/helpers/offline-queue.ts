@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { localInput, type AfternoonZone } from "./afternoon.ts";
 import type { Session, Task } from "./api.ts";
-import { button, dialog, field, group } from "./ui.ts";
+import { button, dialog, field, group, textOf } from "./ui.ts";
 
 export type SessionWithDuration = Session & {
   durationSec: number;
@@ -179,15 +179,13 @@ export async function openUnsentDialog(page: Page): Promise<Locator> {
   return modal;
 }
 
-export function unsentItem(modal: Locator, taskTitle: string, otherTaskTitle?: string): Locator {
-  let candidates = modal
-    .locator("*")
-    .filter({ has: modal.getByText(taskTitle) })
-    .filter({ has: button(modal, "Отменить изменение") });
-  if (otherTaskTitle !== undefined) {
-    candidates = candidates.filter({ hasNot: modal.getByText(otherTaskTitle) });
-  }
-  return candidates.last();
+export function unsentItem(modal: Locator, taskTitle: string): Locator {
+  const page = modal.page();
+  return modal
+    .getByRole("list")
+    .getByRole("listitem")
+    .filter({ has: textOf(page, taskTitle) })
+    .filter({ has: button(page, "Отменить изменение") });
 }
 
 async function sendApi<Body>(
