@@ -11,7 +11,10 @@ export const identifySession = createMiddleware<AppEnv>(async (c, next) => {
 
 export const requireSession = createMiddleware<AuthedEnv>(async (c, next) => {
   const user = c.var.sessionUser;
-  if (user === undefined) throw unauthorized();
+  const expectedUser = c.req.header("X-STT-User-Id");
+  if (user === undefined || (expectedUser !== undefined && expectedUser !== user.id)) {
+    throw unauthorized();
+  }
   c.set("user", user);
   await next();
 });

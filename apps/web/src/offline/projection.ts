@@ -227,11 +227,7 @@ export function projectTask(
     if (server === undefined) {
       deltaSec += session.durationSec;
     } else {
-      const prevSec =
-        server.endedAt === null ? elapsedSec(server.startedAt, nowMs) : server.durationSec;
-      const nextSec =
-        session.endedAt === null ? elapsedSec(session.startedAt, nowMs) : session.durationSec;
-      deltaSec += nextSec - prevSec;
+      deltaSec += session.durationSec - server.durationSec;
     }
   }
   const running = projected.find((session) => session.endedAt === null);

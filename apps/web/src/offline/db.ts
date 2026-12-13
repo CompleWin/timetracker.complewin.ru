@@ -127,6 +127,16 @@ export async function writeLastUserId(userId: string | null): Promise<void> {
   });
 }
 
+export async function forgetLastUser(userId: string): Promise<void> {
+  await runWrite([META_STORE], (tx) => {
+    const meta = tx.objectStore(META_STORE);
+    const current = meta.get(CURRENT_USER_KEY);
+    current.onsuccess = () => {
+      if (current.result?.userId === userId) meta.delete(CURRENT_USER_KEY);
+    };
+  });
+}
+
 export async function readSnapshot(userId: string): Promise<UserSnapshot | null> {
   try {
     const row = await runRead<UserSnapshot | undefined>(SNAPSHOT_STORE, (store) =>
@@ -163,40 +173,70 @@ export async function putQueueRecord(record: QueueRecord): Promise<void> {
   });
 }
 
-export async function putQueueRecords(records: QueueRecord[]): Promise<void> {
-  if (records.length === 0) return;
-  const plain = records.map(clonePlain);
-  await runWrite([QUEUE_STORE], (tx) => {
-    const store = tx.objectStore(QUEUE_STORE);
-    for (const record of plain) store.put(record);
-  });
+export type SessionLink = { id: string; runId: string | null };
+
+type QueueUpdate<Result> = {
+  result: Result;
+  put?: QueueRecord[];
+  remove?: string[];
+  link?: { localId: string; session: SessionLink };
+};
+
+function linkPrefix(userId: string): string {
+  return `session:${userId}:`;
 }
 
-export async function replaceQueueRecords(toDelete: string[], toPut: QueueRecord[]): Promise<void> {
-  if (toDelete.length === 0 && toPut.length === 0) return;
-  const plain = toPut.map(clonePlain);
-  await runWrite([QUEUE_STORE], (tx) => {
+export async function changeQueue<Result>(
+  userId: string,
+  update: (records: QueueRecord[], links: Map<string, SessionLink>) => QueueUpdate<Result>,
+  localIds: string[] = [],
+): Promise<Result> {
+  let result!: Result;
+  await runWrite([QUEUE_STORE, META_STORE], (tx) => {
     const store = tx.objectStore(QUEUE_STORE);
-    for (const id of toDelete) store.delete(id);
-    for (const record of plain) store.put(record);
+    const meta = tx.objectStore(META_STORE);
+    const links = new Map<string, SessionLink>();
+    for (const id of localIds) {
+      const lookup = meta.get(linkPrefix(userId) + id);
+      lookup.onsuccess = () => {
+        if (lookup.result !== undefined) links.set(id, lookup.result.session);
+      };
+    }
+    const request = store.index(QUEUE_USER_INDEX).getAll(userId);
+    request.onsuccess = () => {
+      try {
+        const records: QueueRecord[] = request.result;
+        records.sort((a, b) => a.createdAt - b.createdAt);
+        const change = update(records, links);
+        result = change.result;
+        for (const id of change.remove ?? []) store.delete(id);
+        for (const record of change.put ?? []) store.put(clonePlain(record));
+        if (change.link !== undefined) {
+          const { localId, session } = change.link;
+          meta.put({
+            key: linkPrefix(userId) + localId,
+            session: { id: session.id, runId: session.runId },
+          });
+        }
+      } catch {
+        tx.abort();
+      }
+    };
   });
-}
-
-export async function deleteQueueRecords(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  await runWrite([QUEUE_STORE], (tx) => {
-    const store = tx.objectStore(QUEUE_STORE);
-    for (const id of ids) store.delete(id);
-  });
+  return result;
 }
 
 export async function deleteUserData(userId: string): Promise<void> {
-  const records = await listUserQueue(userId);
   await runWrite([META_STORE, SNAPSHOT_STORE, QUEUE_STORE], (tx) => {
-    tx.objectStore(META_STORE).put({ key: CURRENT_USER_KEY, userId: null } satisfies MetaRow);
+    const meta = tx.objectStore(META_STORE);
+    const prefix = linkPrefix(userId);
+    meta.delete(IDBKeyRange.bound(prefix, prefix + "\uffff"));
     tx.objectStore(SNAPSHOT_STORE).delete(userId);
     const queue = tx.objectStore(QUEUE_STORE);
-    for (const record of records) queue.delete(record.id);
+    const request = queue.index(QUEUE_USER_INDEX).getAllKeys(userId);
+    request.onsuccess = () => {
+      for (const key of request.result) queue.delete(key);
+    };
   });
 }
 

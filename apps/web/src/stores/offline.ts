@@ -1,3 +1,5 @@
+import { bindSession } from "../api.ts";
+import { applyLocalEdit } from "../offline/local-edit.ts";
 import {
   MAX_RUNNING_TIMERS,
   type DayRange,
@@ -14,14 +16,13 @@ import { defineStore } from "pinia";
 import { computed, ref, shallowRef } from "vue";
 import { isOnline, markOnline, onReconnect } from "../connection.ts";
 import {
-  deleteQueueRecords,
+  changeQueue,
+  forgetLastUser,
   deleteUserData,
   listUserQueue,
   putQueueRecord,
-  putQueueRecords,
   readLastUserId,
   readSnapshot,
-  replaceQueueRecords,
   writeLastUserId,
   writeSnapshot,
 } from "../offline/db.ts";
@@ -124,6 +125,10 @@ export const useOfflineStore = defineStore("offline", () => {
       if (ownerUserId.value !== null && !authPaused.value) void flushQueue();
     });
     listenQueueChanges((changedUserId, source) => {
+      if (source === "account") {
+        if (ownerUserId.value !== null) void checkOwner();
+        return;
+      }
       if (changedUserId !== ownerUserId.value) return;
       if (source === "server" && navigator.onLine) markOnline();
       void reloadQueueFromDb().then(() => {
@@ -132,9 +137,15 @@ export const useOfflineStore = defineStore("offline", () => {
     });
   }
 
-  function nextTimestamp(): number {
+  async function checkOwner(): Promise<void> {
+    const userId = ownerUserId.value;
+    if (userId !== null && (await readLastUserId()) !== userId && ownerUserId.value === userId)
+      pauseForUnauthorized();
+  }
+
+  function nextTimestamp(after = 0): number {
     const current = Date.now();
-    lastCreatedAt = current > lastCreatedAt ? current : lastCreatedAt + 1;
+    lastCreatedAt = Math.max(current, lastCreatedAt + 1, after + 1);
     return lastCreatedAt;
   }
 
@@ -153,7 +164,9 @@ export const useOfflineStore = defineStore("offline", () => {
       records.value = [];
       return;
     }
-    records.value = await listUserQueue(userId);
+    const stored = await listUserQueue(userId);
+    if (ownerUserId.value !== userId) return;
+    records.value = stored;
     if (failed.value.length === 0) unsentOpen.value = false;
   }
 
@@ -162,25 +175,27 @@ export const useOfflineStore = defineStore("offline", () => {
     clearRetryTimer();
     const switching = ownerUserId.value !== user.id;
     ownerUserId.value = user.id;
+    bindSession(user.id, pauseForUnauthorized);
     authPaused.value = false;
     temporaryError.value = false;
     storageError.value = false;
     if (switching) {
+      records.value = [];
+      snapshot.value = null;
       liveNotes.value = {};
       unsentOpen.value = false;
     }
     await writeLastUserId(user.id).catch(() => undefined);
-    const [storedSnapshot, storedQueue] = await Promise.all([
-      readSnapshot(user.id),
-      listUserQueue(user.id),
-    ]);
     if (ownerUserId.value !== user.id) return;
-    snapshot.value =
-      storedSnapshot === null
-        ? emptySnapshot(user)
-        : { ...storedSnapshot, user, clockOffsetMs: getClockOffsetMs() };
-    records.value = storedQueue;
-    await writeSnapshot(snapshot.value).catch(() => undefined);
+    broadcastQueueChange(user.id, "account");
+    if (switching) {
+      const stored = await readSnapshot(user.id);
+      if (ownerUserId.value !== user.id) return;
+      snapshot.value ??= stored;
+    }
+    updateUserProfile(user);
+    await serializedWrite(reloadQueueFromDb);
+    if (ownerUserId.value !== user.id) return;
     if (isOnline.value && pending.value.length > 0) void flushQueue();
   }
 
@@ -194,7 +209,8 @@ export const useOfflineStore = defineStore("offline", () => {
     ]);
     if (storedSnapshot === null) return null;
     ownerUserId.value = lastUserId;
-    authPaused.value = false;
+    bindSession(lastUserId, pauseForUnauthorized);
+    authPaused.value = true;
     snapshot.value = storedSnapshot;
     records.value = storedQueue;
     restoreClockOffsetMs(storedSnapshot.clockOffsetMs);
@@ -202,17 +218,12 @@ export const useOfflineStore = defineStore("offline", () => {
   }
 
   async function hideOnLogout(): Promise<void> {
-    clearRetryTimer();
-    ownerUserId.value = null;
-    records.value = [];
-    snapshot.value = null;
-    syncing.value = false;
-    temporaryError.value = false;
-    authPaused.value = false;
-    storageError.value = false;
-    unsentOpen.value = false;
-    liveNotes.value = {};
-    await writeLastUserId(null).catch(() => undefined);
+    const userId = ownerUserId.value;
+    resetOwner(false);
+    if (userId !== null) {
+      await forgetLastUser(userId).catch(() => undefined);
+      broadcastQueueChange(userId, "account");
+    }
   }
 
   async function clearOnDeleteAccount(userId: string): Promise<void> {
@@ -220,9 +231,21 @@ export const useOfflineStore = defineStore("offline", () => {
     await deleteUserData(userId).catch(() => undefined);
   }
 
-  function pauseForUnauthorized(): void {
+  function pauseForUnauthorized(userId = ownerUserId.value): void {
+    resetOwner(true);
+    if (userId !== null) {
+      void forgetLastUser(userId)
+        .then(() => broadcastQueueChange(userId, "account"))
+        .catch(() => undefined);
+    }
+  }
+
+  function resetOwner(paused: boolean): void {
+    bindSession(null);
     clearRetryTimer();
-    authPaused.value = true;
+    authPaused.value = paused;
+    storageError.value = false;
+    retryAttempt = 0;
     syncing.value = false;
     temporaryError.value = false;
     ownerUserId.value = null;
@@ -394,6 +417,7 @@ export const useOfflineStore = defineStore("offline", () => {
     task: TaskInfo,
     startedAt: string,
     activeCount: number,
+    sentKey?: string,
   ): Promise<StartQueueRecord | null> {
     if (activeCount >= MAX_RUNNING_TIMERS) return null;
     const userId = requireUserId();
@@ -409,148 +433,83 @@ export const useOfflineStore = defineStore("offline", () => {
         startedAt,
         note: "",
         noteEditedAt: null,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: sentKey ?? crypto.randomUUID(),
+        attempted: sentKey !== undefined,
         createdAt: nextTimestamp(),
         status: "pending",
       };
       await putQueueRecord(record);
-      records.value = [...records.value, record];
-      storageError.value = false;
-      broadcastQueueChange(userId);
+      if (userId !== ownerUserId.value) return null;
+      await queueUpdated(userId);
       return record;
     });
   }
 
   async function enqueueStop(session: Session, task: TaskInfo, stoppedAt: string): Promise<void> {
-    await flushNoteFor(session.id);
-    const userId = requireUserId();
-    await serializedWrite(async () => {
-      if (isLocalId(session.id)) {
-        const startRecord = pending.value.find(
-          (record): record is StartQueueRecord =>
-            record.kind === "start" && record.localSessionId === session.id,
-        );
-        if (startRecord === undefined) return;
-        const endedAt =
-          Date.parse(stoppedAt) < Date.parse(startRecord.startedAt)
-            ? startRecord.startedAt
-            : stoppedAt;
-        const completed: CreateQueueRecord = {
-          id: startRecord.id,
-          userId,
-          kind: "create",
-          localSessionId: startRecord.localSessionId,
-          taskId: startRecord.taskId,
-          taskTitle: startRecord.taskTitle,
-          projectId: startRecord.projectId,
-          startedAt: startRecord.startedAt,
-          endedAt,
-          note: startRecord.note,
-          idempotencyKey: crypto.randomUUID(),
-          createdAt: startRecord.createdAt,
-          status: "pending",
-        };
-        await putQueueRecord(completed);
-        records.value = records.value.map((item) => (item.id === completed.id ? completed : item));
-        setLiveNote(session.id, null);
-        storageError.value = false;
-        broadcastQueueChange(userId);
-        return;
-      }
-
-      const stopRecord: StopQueueRecord = {
-        id: crypto.randomUUID(),
-        userId,
-        kind: "stop",
-        sessionId: session.id,
-        runId: session.runId,
-        taskId: task.id,
-        taskTitle: task.title,
-        projectId: task.projectId,
-        startedAt: session.startedAt,
-        stoppedAt,
-        note: session.note,
-        idempotencyKey: crypto.randomUUID(),
-        createdAt: nextTimestamp(),
-        status: "pending",
-      };
-      await putQueueRecord(stopRecord);
-      records.value = [...records.value, stopRecord];
-      storageError.value = false;
-      broadcastQueueChange(userId);
-    });
+    await enqueueStopAll([{ ...session, task }], stoppedAt);
   }
 
   async function enqueueStopAll(sessions: SessionWithTask[], stoppedAt: string): Promise<void> {
-    for (const session of sessions) await flushNoteFor(session.id);
     const userId = requireUserId();
+    for (const session of sessions) await flushNoteFor(session.id);
     await serializedWrite(async () => {
-      const toPut: QueueRecord[] = [];
-      const updatedMap = new Map<string, QueueRecord>();
-      for (const session of sessions) {
-        if (isLocalId(session.id)) {
-          const startRecord = pending.value.find(
-            (record): record is StartQueueRecord =>
-              record.kind === "start" && record.localSessionId === session.id,
-          );
-          if (startRecord === undefined) continue;
-          const endedAt =
-            Date.parse(stoppedAt) < Date.parse(startRecord.startedAt)
-              ? startRecord.startedAt
-              : stoppedAt;
-          const completed: CreateQueueRecord = {
-            id: startRecord.id,
-            userId,
-            kind: "create",
-            localSessionId: startRecord.localSessionId,
-            taskId: startRecord.taskId,
-            taskTitle: startRecord.taskTitle,
-            projectId: startRecord.projectId,
-            startedAt: startRecord.startedAt,
-            endedAt,
-            note: startRecord.note,
-            idempotencyKey: crypto.randomUUID(),
-            createdAt: startRecord.createdAt,
-            status: "pending",
-          };
-          toPut.push(completed);
-          updatedMap.set(completed.id, completed);
-        } else {
-          const stopRecord: StopQueueRecord = {
-            id: crypto.randomUUID(),
-            userId,
-            kind: "stop",
-            sessionId: session.id,
-            runId: session.runId,
-            taskId: session.task.id,
-            taskTitle: session.task.title,
-            projectId: session.task.projectId,
-            startedAt: session.startedAt,
-            stoppedAt,
-            note: session.note,
-            idempotencyKey: crypto.randomUUID(),
-            createdAt: nextTimestamp(),
-            status: "pending",
-          };
-          toPut.push(stopRecord);
-        }
-      }
-      if (toPut.length === 0) return;
-      await putQueueRecords(toPut);
-      const added = toPut.filter((item) => !updatedMap.has(item.id));
-      records.value = [...records.value.map((item) => updatedMap.get(item.id) ?? item), ...added];
-      for (const session of sessions) {
-        if (isLocalId(session.id)) setLiveNote(session.id, null);
-      }
-      storageError.value = false;
-      broadcastQueueChange(userId);
+      if (ownerUserId.value !== userId) return;
+      await changeQueue(
+        userId,
+        (all, links) => {
+          const put: QueueRecord[] = [];
+          for (const session of sessions) {
+            const local = all.find(
+              (r): r is StartQueueRecord => r.kind === "start" && r.localSessionId === session.id,
+            );
+            const link = links.get(session.id);
+            if (isLocalId(session.id) && !link && !local) throw new StorageWriteError();
+            if (local && !local.attempted) {
+              const endedAt =
+                Date.parse(stoppedAt) < Date.parse(local.startedAt) ? local.startedAt : stoppedAt;
+              put.push(applyLocalEdit(local, { endedAt }, {}));
+              continue;
+            }
+            const stop: StopQueueRecord = {
+              id: crypto.randomUUID(),
+              userId,
+              kind: "stop",
+              sessionId: link?.id ?? session.id,
+              runId: link?.runId ?? session.runId,
+              taskId: session.task.id,
+              taskTitle: session.task.title,
+              projectId: session.task.projectId,
+              startedAt: session.startedAt,
+              stoppedAt,
+              note: session.note,
+              idempotencyKey: crypto.randomUUID(),
+              createdAt: nextTimestamp(all.at(-1)?.createdAt),
+              status: "pending",
+            };
+            put.push(stop);
+          }
+          return { result: undefined, put };
+        },
+        sessions.map((item) => item.id).filter(isLocalId),
+      );
+      for (const session of sessions) if (isLocalId(session.id)) setLiveNote(session.id, null);
+      await queueUpdated(userId);
     });
+  }
+
+  async function queueUpdated(userId: string): Promise<void> {
+    if (ownerUserId.value !== userId) return;
+    await reloadQueueFromDb();
+    storageError.value = false;
+    broadcastQueueChange(userId);
+    if (isOnline.value && !authPaused.value && !retryTimer) void flushQueue();
   }
 
   async function enqueueCreate(
     task: TaskInfo,
     data: { startedAt: string; endedAt: string; note: string },
     idempotencyKey: string = crypto.randomUUID(),
+    attempted = false,
   ): Promise<CreateQueueRecord> {
     const userId = requireUserId();
     return serializedWrite(async () => {
@@ -566,13 +525,12 @@ export const useOfflineStore = defineStore("offline", () => {
         endedAt: data.endedAt,
         note: data.note,
         idempotencyKey,
+        attempted,
         createdAt: nextTimestamp(),
         status: "pending",
       };
       await putQueueRecord(record);
-      records.value = [...records.value, record];
-      storageError.value = false;
-      broadcastQueueChange(userId);
+      await queueUpdated(userId);
       return record;
     });
   }
@@ -583,65 +541,64 @@ export const useOfflineStore = defineStore("offline", () => {
     changes: Pick<UpdateSessionBody, "startedAt" | "endedAt" | "note">,
     fieldEditedAt: SessionFieldEditedAt,
     idempotencyKey: string = crypto.randomUUID(),
+    retryAfterMs?: number,
   ): Promise<void> {
     const userId = requireUserId();
     await serializedWrite(async () => {
-      if (isLocalId(session.id)) {
-        const existing = pending.value.find(
-          (record): record is StartQueueRecord | CreateQueueRecord =>
-            (record.kind === "start" || record.kind === "create") &&
-            record.localSessionId === session.id,
-        );
-        if (existing === undefined) return;
-        const nextRecord = applyLocalEdit(existing, changes, fieldEditedAt);
-        await putQueueRecord(nextRecord);
-        records.value = records.value.map((item) =>
-          item.id === nextRecord.id ? nextRecord : item,
-        );
-        storageError.value = false;
-        broadcastQueueChange(userId);
-        return;
-      }
-
-      const existingEdit = pending.value.find(
-        (record): record is EditQueueRecord =>
-          record.kind === "edit" && record.sessionId === session.id,
-      );
-      if (existingEdit !== undefined && !syncing.value) {
-        const merged: EditQueueRecord = {
-          ...existingEdit,
-          changes: { ...existingEdit.changes, ...changes },
-          fieldEditedAt: { ...existingEdit.fieldEditedAt, ...fieldEditedAt },
-          idempotencyKey: crypto.randomUUID(),
-        };
-        await putQueueRecord(merged);
-        records.value = records.value.map((item) => (item.id === merged.id ? merged : item));
-        storageError.value = false;
-        broadcastQueueChange(userId);
-        return;
-      }
-
-      const editRecord: EditQueueRecord = {
-        id: crypto.randomUUID(),
+      if (ownerUserId.value !== userId) return;
+      await changeQueue(
         userId,
-        kind: "edit",
-        sessionId: session.id,
-        taskId: task.id,
-        taskTitle: task.title,
-        projectId: task.projectId,
-        baseStartedAt: session.startedAt,
-        baseEndedAt: session.endedAt,
-        baseNote: session.note,
-        changes,
-        fieldEditedAt,
-        idempotencyKey,
-        createdAt: nextTimestamp(),
-        status: "pending",
-      };
-      await putQueueRecord(editRecord);
-      records.value = [...records.value, editRecord];
-      storageError.value = false;
-      broadcastQueueChange(userId);
+        (all, links) => {
+          const local = all.find(
+            (record): record is StartQueueRecord | CreateQueueRecord =>
+              (record.kind === "start" || record.kind === "create") &&
+              record.localSessionId === session.id,
+          );
+          const link = links.get(session.id);
+          if (isLocalId(session.id) && !link && !local) throw new StorageWriteError();
+          if (local && !local.attempted) {
+            return { result: undefined, put: [applyLocalEdit(local, changes, fieldEditedAt)] };
+          }
+          const sessionId = link?.id ?? session.id;
+          const previous = all.findLast(
+            (item) =>
+              (item.kind === "stop" || item.kind === "edit") && item.sessionId === sessionId,
+          );
+          if (previous?.kind === "edit" && !previous.attempted && previous.status === "pending") {
+            const merged: EditQueueRecord = {
+              ...previous,
+              changes: { ...previous.changes, ...changes },
+              fieldEditedAt: { ...previous.fieldEditedAt, ...fieldEditedAt },
+              idempotencyKey: crypto.randomUUID(),
+            };
+            return { result: undefined, put: [merged] };
+          }
+          const edit: EditQueueRecord = {
+            id: crypto.randomUUID(),
+            userId,
+            kind: "edit",
+            sessionId,
+            taskId: task.id,
+            taskTitle: task.title,
+            projectId: task.projectId,
+            baseStartedAt: session.startedAt,
+            baseEndedAt: session.endedAt,
+            baseNote: session.note,
+            changes,
+            fieldEditedAt,
+            idempotencyKey,
+            createdAt: nextTimestamp(all.at(-1)?.createdAt),
+            status: "pending",
+          };
+          return { result: undefined, put: [edit] };
+        },
+        isLocalId(session.id) ? [session.id] : [],
+      );
+      if (retryAfterMs !== undefined && isOnline.value) {
+        temporaryError.value = true;
+        scheduleRetry(retryAfterMs);
+      }
+      await queueUpdated(userId);
     });
   }
 
@@ -678,8 +635,11 @@ export const useOfflineStore = defineStore("offline", () => {
     await serializedWrite(async () => {
       const existing = records.value.find((item) => item.id === recordId);
       if (existing === undefined) return;
+      await changeQueue(userId, (all) => ({
+        result: undefined,
+        remove: collectDependentIds(all, existing),
+      }));
       const toDelete = collectDependentIds(records.value, existing);
-      await deleteQueueRecords(toDelete);
       const removedSet = new Set(toDelete);
       records.value = records.value.filter((item) => !removedSet.has(item.id));
       if (failed.value.length === 0) unsentOpen.value = false;
@@ -694,22 +654,28 @@ export const useOfflineStore = defineStore("offline", () => {
       flushQueued = true;
       return;
     }
-    await reloadQueueFromDb();
-    if (pending.value.length === 0) {
-      temporaryError.value = false;
-      clearRetryTimer();
-      return;
-    }
-    clearRetryTimer();
+    if (!navigator.onLine) return;
     flushRunning = true;
-    syncing.value = true;
-    temporaryError.value = false;
     try {
-      const outcome = await runQueueSync(userId, reloadQueueFromDb);
+      await reloadQueueFromDb();
+      if (ownerUserId.value !== userId || authPaused.value) return;
+      if (pending.value.length === 0) {
+        temporaryError.value = false;
+        clearRetryTimer();
+        return;
+      }
+      clearRetryTimer();
+      syncing.value = true;
+      temporaryError.value = false;
+      const outcome = await runQueueSync(
+        userId,
+        reloadQueueFromDb,
+        () => ownerUserId.value === userId && !authPaused.value,
+      );
       if (ownerUserId.value !== userId) return;
       await reloadQueueFromDb();
       if (outcome.unauthorized) {
-        authPaused.value = true;
+        pauseForUnauthorized();
         temporaryError.value = false;
         return;
       }
@@ -732,12 +698,19 @@ export const useOfflineStore = defineStore("offline", () => {
       }
       retryAttempt = 0;
       temporaryError.value = false;
+    } catch (error) {
+      if (!(error instanceof StorageWriteError)) throw error;
+      if (ownerUserId.value === userId) {
+        reportStorageError();
+        temporaryError.value = true;
+        scheduleRetry(backoffMs(retryAttempt++));
+      }
     } finally {
       syncing.value = false;
       flushRunning = false;
       if (flushQueued) {
         flushQueued = false;
-        if (ownerUserId.value === userId && !authPaused.value && isOnline.value) {
+        if (ownerUserId.value !== null && !retryTimer && !authPaused.value && isOnline.value) {
           void flushQueue();
         }
       }
@@ -811,7 +784,6 @@ export const useOfflineStore = defineStore("offline", () => {
     retryFailedRecord,
     discardFailedRecord,
     flushQueue,
-    replaceQueueRecords,
   };
 });
 
@@ -826,48 +798,6 @@ function emptySnapshot(user: User): UserSnapshot {
     lastDay: null,
     taskDetails: {},
     updatedAt: Date.now(),
-  };
-}
-
-function applyLocalEdit(
-  existing: StartQueueRecord | CreateQueueRecord,
-  changes: Pick<UpdateSessionBody, "startedAt" | "endedAt" | "note">,
-  fieldEditedAt: SessionFieldEditedAt,
-): StartQueueRecord | CreateQueueRecord {
-  const startedAt = changes.startedAt ?? existing.startedAt;
-  const note = changes.note ?? existing.note;
-  if (existing.kind === "create") {
-    return {
-      ...existing,
-      startedAt,
-      endedAt: changes.endedAt ?? existing.endedAt,
-      note,
-      idempotencyKey: crypto.randomUUID(),
-    };
-  }
-  if (changes.endedAt !== undefined) {
-    return {
-      id: existing.id,
-      userId: existing.userId,
-      kind: "create",
-      localSessionId: existing.localSessionId,
-      taskId: existing.taskId,
-      taskTitle: existing.taskTitle,
-      projectId: existing.projectId,
-      startedAt,
-      endedAt: changes.endedAt,
-      note,
-      idempotencyKey: crypto.randomUUID(),
-      createdAt: existing.createdAt,
-      status: "pending",
-    };
-  }
-  return {
-    ...existing,
-    startedAt,
-    note,
-    noteEditedAt: fieldEditedAt.note ?? existing.noteEditedAt,
-    idempotencyKey: crypto.randomUUID(),
   };
 }
 
@@ -917,13 +847,13 @@ function buildFixedRecord(
   }
   if (existing.kind === "stop") {
     const changes: EditQueueRecord["changes"] = {
-      startedAt: edited.startedAt,
-      note: edited.note,
+      ...(edited.startedAt !== existing.startedAt && { startedAt: edited.startedAt }),
+      ...(edited.note !== existing.note && { note: edited.note }),
       ...(edited.endedAt !== null && { endedAt: edited.endedAt }),
     };
     const fieldEditedAt: SessionFieldEditedAt = {
-      startedAt: nowIso,
-      note: nowIso,
+      ...(changes.startedAt !== undefined && { startedAt: nowIso }),
+      ...(changes.note !== undefined && { note: nowIso }),
       ...(edited.endedAt !== null && { endedAt: nowIso }),
     };
     return {
@@ -944,16 +874,20 @@ function buildFixedRecord(
       status: "pending",
     };
   }
-  const changes: EditQueueRecord["changes"] = {
-    startedAt: edited.startedAt,
-    note: edited.note,
-    ...(edited.endedAt !== null && { endedAt: edited.endedAt }),
-  };
-  const fieldEditedAt: SessionFieldEditedAt = {
-    startedAt: nowIso,
-    note: nowIso,
-    ...(edited.endedAt !== null && { endedAt: nowIso }),
-  };
+  const changes = { ...existing.changes };
+  const fieldEditedAt = { ...existing.fieldEditedAt };
+  if (edited.startedAt !== (changes.startedAt ?? existing.baseStartedAt)) {
+    changes.startedAt = edited.startedAt;
+    fieldEditedAt.startedAt = nowIso;
+  }
+  if (edited.endedAt !== null && edited.endedAt !== (changes.endedAt ?? existing.baseEndedAt)) {
+    changes.endedAt = edited.endedAt;
+    fieldEditedAt.endedAt = nowIso;
+  }
+  if (edited.note !== (changes.note ?? existing.baseNote)) {
+    changes.note = edited.note;
+    fieldEditedAt.note = nowIso;
+  }
   return {
     ...existing,
     changes,

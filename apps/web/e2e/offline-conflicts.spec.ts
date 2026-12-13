@@ -13,6 +13,7 @@ import {
   addManualSessionOnHome,
   deleteTaskById,
   expectNoQueueBanner,
+  expectPickerTasksLoaded,
   expectQueueBanner,
   getTaskSessionsWithDuration,
   getTaskWithTotal,
@@ -106,7 +107,7 @@ test("14. сравнение пересечения и подтверждени�
   await reloadOnceServiceWorkerIsActive(page);
   expect(await isControlledByServiceWorker(page)).toBe(true);
   const summary = island(page, "Сводка за сегодня");
-  await expect(pickerTrigger(page)).toBeVisible();
+  await expectPickerTasksLoaded(page, anki.title, run.title);
   await expect(textOf(summary, "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
@@ -406,7 +407,7 @@ test("14, 15. для отклоненного офлайн-таймера в «�
   await loginBothDevices(page, secondDevice);
   const anki = await createTask(page, { title: "Anki" });
   await page.goto("/");
-  await expect(pickerTrigger(page)).toBeVisible();
+  await expectPickerTasksLoaded(page, anki.title);
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
@@ -429,7 +430,7 @@ test("14, 15. при ширине 390 px сравнение в двух коло
   const anki = await createTask(page, { title: "Anki" });
   const localNote = "Повторил слова из вчерашнего урока и записал примеры для следующего занятия.";
   await page.goto("/");
-  await expect(pickerTrigger(page)).toBeVisible();
+  await expectPickerTasksLoaded(page, anki.title);
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
@@ -501,8 +502,11 @@ test("14, 15. при locale en плашка и диалог неотправле
   await loginBothDevices(page, secondDevice, "en");
   const anki = await createTask(page, { title: "Anki" });
   await page.goto("/");
-  await expect(pickerTrigger(page, ENGLISH_TRIGGER)).toBeVisible();
   await expect(heading(page, "Today's summary")).toBeVisible();
+  await openPicker(page, ENGLISH_TRIGGER);
+  await expect(button(page, "No project")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(pickerTrigger(page, ENGLISH_TRIGGER)).toBeVisible();
 
   await context.setOffline(true);
   const banner = page.getByRole("status").filter({ hasText: /\S/ });

@@ -1,6 +1,13 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { localInput, type AfternoonZone } from "./afternoon.ts";
 import type { Session, Task } from "./api.ts";
+import {
+  expectPickerClosed,
+  foundTasks,
+  openPicker,
+  startTimerButton,
+  taskSearch,
+} from "./picker.ts";
 import { button, dialog, field, group, textOf } from "./ui.ts";
 
 export type SessionWithDuration = Session & {
@@ -65,6 +72,16 @@ export async function expectNoQueueBanner(page: Page): Promise<void> {
   await expect(page.getByRole("status").filter({ hasText: ANY_QUEUE_STATUS })).toHaveCount(0, {
     timeout: SYNC_TIMEOUT_MS,
   });
+}
+
+export async function expectPickerTasksLoaded(page: Page, ...taskTitles: string[]): Promise<void> {
+  await openPicker(page);
+  for (const title of taskTitles) {
+    await taskSearch(page).fill(title);
+    await expect(startTimerButton(foundTasks(page), title)).toBeVisible();
+  }
+  await page.keyboard.press("Escape");
+  await expectPickerClosed(page);
 }
 
 export async function stopTaskTimer(page: Page, taskId: string): Promise<SessionWithDuration> {

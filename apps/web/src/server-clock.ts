@@ -11,9 +11,11 @@ export function rememberServerNow(
   receivedAtMs: number,
 ): void {
   const serverMs = serverNow === null ? Number.NaN : Date.parse(serverNow);
-  if (Number.isFinite(serverMs)) {
-    offsetMs = estimateClockOffset({ sentAtMs, receivedAtMs, serverNowMs: serverMs });
-  }
+  if (!Number.isFinite(serverMs)) return;
+  // Пока серверное время попадает в интервал запроса, задержку сети нельзя
+  // отличить от погрешности часов. Сохраняем уже известную поправку.
+  if (sentAtMs + offsetMs <= serverMs && serverMs <= receivedAtMs + offsetMs) return;
+  offsetMs = estimateClockOffset({ sentAtMs, receivedAtMs, serverNowMs: serverMs });
 }
 
 export function getClockOffsetMs(): number {

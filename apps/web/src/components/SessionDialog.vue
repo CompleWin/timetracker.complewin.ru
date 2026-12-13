@@ -312,7 +312,7 @@ async function submit({ endedAt, ...edited }: EditedSession): Promise<void> {
     await api.createSession(task.id, payload, { idempotencyKey });
   } catch (error) {
     if (!(error instanceof api.NetworkError)) throw error;
-    await offline.enqueueCreate(task, payload, idempotencyKey);
+    await offline.enqueueCreate(task, payload, idempotencyKey, true);
   }
 }
 

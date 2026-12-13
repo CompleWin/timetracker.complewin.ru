@@ -1,8 +1,9 @@
 import type { Session } from "@stt/shared";
 import * as api from "../api.ts";
-import { deleteQueueRecords, listUserQueue, putQueueRecord, replaceQueueRecords } from "./db.ts";
+import { changeQueue } from "./db.ts";
 import { pendingRecords } from "./projection.ts";
-import type { EditQueueRecord, QueueFailure, QueueRecord } from "./types.ts";
+import { isLocalId, type EditQueueRecord, type QueueFailure, type QueueRecord } from "./types.ts";
+import { applyLocalEdit } from "./local-edit.ts";
 
 export type SyncOutcome = {
   changed: boolean;
@@ -15,7 +16,7 @@ export type SyncOutcome = {
 const LOCK_PREFIX = "stt-offline-sync:";
 const CHANNEL_NAME = "stt-offline-sync";
 
-type QueueChangeSource = "local" | "server";
+type QueueChangeSource = "local" | "server" | "account";
 
 type SyncChannelMessage = {
   type: "changed";
@@ -47,7 +48,10 @@ export function listenQueueChanges(
   const handler = (event: MessageEvent<unknown>): void => {
     const data = event.data as Partial<SyncChannelMessage> | null;
     if (data?.type === "changed" && typeof data.userId === "string") {
-      listener(data.userId, data.source === "server" ? "server" : "local");
+      listener(
+        data.userId,
+        data.source === "server" || data.source === "account" ? data.source : "local",
+      );
     }
   };
   ch.addEventListener("message", handler);
@@ -57,8 +61,9 @@ export function listenQueueChanges(
 export async function runQueueSync(
   userId: string,
   onProgress: () => Promise<void>,
+  isOwner: () => boolean,
 ): Promise<SyncOutcome> {
-  const run = () => syncUserQueue(userId, onProgress);
+  const run = () => syncUserQueue(userId, onProgress, isOwner);
   if (typeof navigator !== "undefined" && navigator.locks !== undefined) {
     let lockedResult: SyncOutcome | undefined;
     await navigator.locks.request(
@@ -85,21 +90,26 @@ export async function runQueueSync(
 async function syncUserQueue(
   userId: string,
   onProgress: () => Promise<void>,
+  isOwner: () => boolean,
 ): Promise<SyncOutcome> {
-  const all = await listUserQueue(userId);
-  const pending = pendingRecords(all);
-  if (pending.length === 0) {
-    return { changed: false, unauthorized: false, temporaryError: false, deferredByLock: false };
-  }
-
   const blockedTargets = new Set<string>();
   let changed = false;
   let temporaryError = false;
   let retryAfterMs: number | undefined;
 
-  for (const record of pending) {
+  while (isOwner()) {
+    const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
+      const next = pendingRecords(records).find(
+        (item) =>
+          !blockedTargets.has(targetOf(item)) &&
+          (item.kind === "start" || item.kind === "create" || !isLocalId(item.sessionId)),
+      );
+      if (next === undefined || next.attempted) return { result: next };
+      const claimed = { ...next, attempted: true };
+      return { result: claimed, put: [claimed] };
+    });
+    if (record === undefined || !isOwner()) break;
     const target = targetOf(record);
-    if (blockedTargets.has(target)) continue;
     const step = await deliverRecord(record);
     if (step.kind === "unauthorized") {
       return {
@@ -116,13 +126,13 @@ async function syncUserQueue(
         retryAfterMs =
           retryAfterMs === undefined
             ? step.retryAfterMs
-            : Math.min(retryAfterMs, step.retryAfterMs);
+            : Math.max(retryAfterMs, step.retryAfterMs);
       }
       if (!navigator.onLine) break;
       continue;
     }
     if (step.kind === "failed") {
-      await putQueueRecord({ ...record, status: "failed", failure: step.failure });
+      await rejectRecord(record, step.failure);
       blockedTargets.add(target);
     }
     changed = true;
@@ -146,75 +156,128 @@ type DeliveryStep =
   | { kind: "failed"; failure: QueueFailure };
 
 async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
+  const options = { idempotencyKey: record.idempotencyKey, userId: record.userId };
   try {
-    if (record.kind === "start") {
-      const session = await api.startTimer(
-        record.taskId,
-        { startedAt: record.startedAt },
-        { idempotencyKey: record.idempotencyKey },
-      );
-      return await finishStartDelivery(record, session);
+    if (record.kind === "start" || record.kind === "create") {
+      const session =
+        record.kind === "start"
+          ? await api.startTimer(record.taskId, { startedAt: record.startedAt }, options)
+          : await api.createSession(
+              record.taskId,
+              { startedAt: record.startedAt, endedAt: record.endedAt, note: record.note },
+              options,
+            );
+      await confirmCreation(record, session);
+    } else {
+      if (record.kind === "stop") {
+        await api.stopSession(
+          record.sessionId,
+          { stoppedAt: record.stoppedAt, ...(record.runId !== null && { runId: record.runId }) },
+          options,
+        );
+      } else {
+        await api.updateSession(
+          record.sessionId,
+          { ...record.changes, fieldEditedAt: record.fieldEditedAt },
+          options,
+        );
+      }
+      await changeQueue(record.userId, (records) => ({
+        result: undefined,
+        remove: records.some(
+          (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+        )
+          ? [record.id]
+          : [],
+      }));
     }
-    if (record.kind === "create") {
-      await api.createSession(
-        record.taskId,
-        { startedAt: record.startedAt, endedAt: record.endedAt, note: record.note },
-        { idempotencyKey: record.idempotencyKey },
-      );
-      await deleteQueueRecords([record.id]);
-      return { kind: "done" };
-    }
-    if (record.kind === "stop") {
-      await api.stopSession(
-        record.sessionId,
-        {
-          stoppedAt: record.stoppedAt,
-          ...(record.runId !== null && { runId: record.runId }),
-        },
-        { idempotencyKey: record.idempotencyKey },
-      );
-      await deleteQueueRecords([record.id]);
-      return { kind: "done" };
-    }
-    await api.updateSession(
-      record.sessionId,
-      { ...record.changes, fieldEditedAt: record.fieldEditedAt },
-      { idempotencyKey: record.idempotencyKey },
-    );
-    await deleteQueueRecords([record.id]);
     return { kind: "done" };
   } catch (error) {
     return classifyError(error);
   }
 }
 
-async function finishStartDelivery(
-  record: Extract<QueueRecord, { kind: "start" }>,
-  session: Session,
-): Promise<DeliveryStep> {
-  if (record.note === "" && record.noteEditedAt === null) {
-    await deleteQueueRecords([record.id]);
-    return { kind: "done" };
-  }
-  const noteRecord: EditQueueRecord = {
-    id: crypto.randomUUID(),
-    userId: record.userId,
-    kind: "edit",
-    sessionId: session.id,
-    taskId: record.taskId,
-    taskTitle: record.taskTitle,
-    projectId: record.projectId,
-    baseStartedAt: session.startedAt,
-    baseEndedAt: session.endedAt,
-    baseNote: session.note,
-    changes: { note: record.note },
-    fieldEditedAt: { note: record.noteEditedAt ?? record.startedAt },
-    idempotencyKey: `${record.idempotencyKey}:note`,
-    createdAt: record.createdAt,
-    status: "pending",
-  };
-  await replaceQueueRecords([record.id], [noteRecord]);
-  return deliverRecord(noteRecord);
+type Creation = Extract<QueueRecord, { kind: "start" | "create" }>;
+
+async function confirmCreation(record: Creation, session: Session): Promise<void> {
+  await changeQueue(record.userId, (records) => {
+    if (
+      !records.some(
+        (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+      )
+    )
+      return { result: undefined };
+    const put: QueueRecord[] = [];
+    for (const item of records) {
+      if (item.kind === "edit" && item.sessionId === record.localSessionId) {
+        put.push({ ...item, sessionId: session.id });
+      }
+      if (item.kind === "stop" && item.sessionId === record.localSessionId) {
+        put.push({ ...item, sessionId: session.id, runId: session.runId });
+      }
+    }
+    if (
+      record.kind === "start" &&
+      (record.note !== "" || record.noteEditedAt !== null) &&
+      !put.some((item) => item.kind === "edit" && item.changes.note !== undefined)
+    ) {
+      const note: EditQueueRecord = {
+        id: crypto.randomUUID(),
+        userId: record.userId,
+        kind: "edit",
+        sessionId: session.id,
+        taskId: record.taskId,
+        taskTitle: record.taskTitle,
+        projectId: record.projectId,
+        baseStartedAt: session.startedAt,
+        baseEndedAt: session.endedAt,
+        baseNote: session.note,
+        changes: { note: record.note },
+        fieldEditedAt: { note: record.noteEditedAt ?? record.startedAt },
+        idempotencyKey: `${record.idempotencyKey}:note`,
+        createdAt: record.createdAt,
+        status: "pending",
+      };
+      put.push(note);
+    }
+    return {
+      result: undefined,
+      remove: [record.id],
+      put,
+      link: { localId: record.localSessionId, session },
+    };
+  });
+}
+
+async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise<void> {
+  await changeQueue(record.userId, (records) => {
+    if (
+      !records.some(
+        (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+      )
+    )
+      return { result: undefined };
+    const remove: string[] = [];
+    let rejected = record;
+    if (record.kind === "start" || record.kind === "create") {
+      let local = record;
+      for (const item of records) {
+        if (
+          (item.kind === "edit" || item.kind === "stop") &&
+          item.sessionId === record.localSessionId
+        ) {
+          local =
+            item.kind === "edit"
+              ? applyLocalEdit(local, item.changes, item.fieldEditedAt)
+              : applyLocalEdit(local, { endedAt: item.stoppedAt }, {});
+          remove.push(item.id);
+        }
+      }
+      rejected = local;
+    }
+    const failed: QueueRecord = { ...rejected, status: "failed", attempted: false, failure };
+    return { result: undefined, put: [failed], remove };
+  });
 }
 
 function classifyError(error: unknown): DeliveryStep {

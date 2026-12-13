@@ -40,6 +40,7 @@ type QueueRecordBase = {
   createdAt: number;
   status: QueueStatus;
   failure?: QueueFailure;
+  attempted?: boolean;
 };
 
 export type StartQueueRecord = QueueRecordBase & {

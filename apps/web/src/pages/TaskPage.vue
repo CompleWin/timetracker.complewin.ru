@@ -211,12 +211,15 @@ async function startTimer(): Promise<void> {
     await runStorageAction(() => offline.enqueueStart(currentTask, startedAt, activeTimersCount()));
     return;
   }
+  const idempotencyKey = crypto.randomUUID();
   try {
-    await changeTimer(() => api.startTimer(props.id));
+    await changeTimer(() => api.startTimer(props.id, undefined, { idempotencyKey }));
     await load();
   } catch (error) {
     if (!(error instanceof api.NetworkError)) throw error;
-    await runStorageAction(() => offline.enqueueStart(currentTask, startedAt, activeTimersCount()));
+    await runStorageAction(() =>
+      offline.enqueueStart(currentTask, startedAt, activeTimersCount(), idempotencyKey),
+    );
   }
 }
 

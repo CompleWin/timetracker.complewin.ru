@@ -1,182 +1,124 @@
-import type { Session, StopSessionBody } from "@stt/shared";
-import { and, asc, eq, inArray } from "drizzle-orm";
-import type { Database } from "../db/client.ts";
+import type { StopSessionBody } from "@stt/shared";
+import { and, asc, eq, gt } from "drizzle-orm";
 import { timeEntries, timerRuns } from "../db/schema.ts";
 import { validationError } from "../http/errors.ts";
-import { enqueueTasks } from "../sync/outbox.ts";
-import { MERGE_GAP_MS, mergeNeighbours } from "./session-merge.ts";
-import { ownEntry, requireEntry, toSession, type TimeEntryRow } from "./time-entries.ts";
-import { sessionChanged } from "./timers.ts";
+import type { SessionWrite } from "../http/idempotency.ts";
+import {
+  latestDate,
+  MERGE_GAP_MS,
+  mergedNote,
+  mergeNeighbours,
+  newEntry,
+} from "./session-merge.ts";
+import { ownEntry, requireEntry, type TimeEntryRow } from "./time-entries.ts";
 
 type TimerRunRow = typeof timerRuns.$inferSelect;
 
-const IN_FUTURE = "Must not be later than now";
-
 export async function stopSessionOffline(
-  db: Database,
-  userId: string,
+  write: SessionWrite,
   id: string,
   { stoppedAt, runId }: StopSessionBody,
-  now: Date,
-): Promise<Session> {
-  const stoppedAtDate = new Date(stoppedAt);
-  if (stoppedAtDate > now) throw validationError({ stoppedAt: IN_FUTURE });
-  const entry = await requireEntry(db, userId, id);
-  const runs = await listEntryRuns(db, entry.id);
-  if (runs.length === 0) return stopWithoutRuns(db, entry, runId, stoppedAtDate, now);
-  const targetIndex = findTargetRunIndex(runs, runId);
-  if (targetIndex === -1) return toSession(entry, now);
-  const targetRun = runs[targetIndex];
-  if (targetRun === undefined) return toSession(entry, now);
-  const isLastRun = targetIndex === runs.length - 1;
-  if (isLastRun && entry.endedAtEditedAt !== null) return toSession(entry, now);
-
-  const clampedStop = maxDate(targetRun.startedAt, stoppedAtDate);
-  if (targetRun.stoppedAt === null && entry.endedAt === null && isLastRun) {
-    return finishRunning(db, userId, entry, targetRun, clampedStop, now);
-  }
-  if (targetRun.stoppedAt !== null && clampedStop.getTime() >= targetRun.stoppedAt.getTime()) {
-    return toSession(entry, now);
-  }
-  if (isLastRun) {
-    return tightenStoppedEnd(db, userId, entry, targetRun, clampedStop, now);
-  }
-  return refineMergedRun(db, userId, entry, runs, targetIndex, clampedStop, now);
-}
-
-async function stopWithoutRuns(
-  db: Database,
-  entry: TimeEntryRow,
-  runId: string | undefined,
-  stoppedAtDate: Date,
-  now: Date,
-): Promise<Session> {
-  if (runId !== undefined && entry.runId !== runId) return toSession(entry, now);
-  if (entry.endedAtEditedAt !== null) return toSession(entry, now);
-  const clampedStop = maxDate(entry.startedAt, stoppedAtDate);
-  if (entry.endedAt !== null && clampedStop.getTime() >= entry.endedAt.getTime()) {
-    return toSession(entry, now);
-  }
-  const [updated] = await db
-    .update(timeEntries)
-    .set({ endedAt: clampedStop })
-    .where(ownEntry(entry.userId, entry.id))
-    .returning();
-  if (updated === undefined) return toSession(entry, now);
-  const merged = entry.endedAt === null ? await mergeNeighbours(db, updated, now) : updated;
-  return sessionChanged(db, merged, now);
-}
-
-async function finishRunning(
-  db: Database,
-  userId: string,
-  entry: TimeEntryRow,
-  targetRun: TimerRunRow,
-  clampedStop: Date,
-  now: Date,
-): Promise<Session> {
-  const [, updatedRows] = await db.batch([
-    db.update(timerRuns).set({ stoppedAt: clampedStop }).where(eq(timerRuns.id, targetRun.id)),
-    db
-      .update(timeEntries)
-      .set({ endedAt: clampedStop })
-      .where(ownEntry(userId, entry.id))
-      .returning(),
-  ]);
-  const updated = updatedRows[0] ?? entry;
-  return sessionChanged(db, await mergeNeighbours(db, updated, now), now);
-}
-
-async function tightenStoppedEnd(
-  db: Database,
-  userId: string,
-  entry: TimeEntryRow,
-  targetRun: TimerRunRow,
-  clampedStop: Date,
-  now: Date,
-): Promise<Session> {
-  const [, updatedRows] = await db.batch([
-    db.update(timerRuns).set({ stoppedAt: clampedStop }).where(eq(timerRuns.id, targetRun.id)),
-    db
-      .update(timeEntries)
-      .set({ endedAt: clampedStop })
-      .where(ownEntry(userId, entry.id))
-      .returning(),
-  ]);
-  return sessionChanged(db, updatedRows[0] ?? entry, now);
-}
-
-async function refineMergedRun(
-  db: Database,
-  userId: string,
-  entry: TimeEntryRow,
-  runs: TimerRunRow[],
-  targetIndex: number,
-  clampedStop: Date,
-  now: Date,
-): Promise<Session> {
-  const targetRun = runs[targetIndex];
-  const nextRun = runs[targetIndex + 1];
-  if (targetRun === undefined || nextRun === undefined) return toSession(entry, now);
-  await db.update(timerRuns).set({ stoppedAt: clampedStop }).where(eq(timerRuns.id, targetRun.id));
-  const gapMs = nextRun.startedAt.getTime() - clampedStop.getTime();
-  if (gapMs <= MERGE_GAP_MS) return toSession(entry, now);
-
-  const tailRuns = runs.slice(targetIndex + 1);
-  const lastRun = tailRuns.at(-1);
-  const secondId = crypto.randomUUID();
-  const [firstRows] = await db.batch([
-    db
-      .update(timeEntries)
-      .set({
-        endedAt: clampedStop,
-        runId: targetRun.id,
-        remindedAt: null,
-        endedAtEditedAt: null,
-      })
-      .where(ownEntry(userId, entry.id))
-      .returning(),
-    db.insert(timeEntries).values({
-      id: secondId,
-      userId,
-      taskId: entry.taskId,
-      startedAt: nextRun.startedAt,
-      endedAt: entry.endedAt,
-      note: "",
-      runId: lastRun?.id ?? entry.runId,
-      remindedAt: entry.remindedAt,
-      endedAtEditedAt: entry.endedAtEditedAt,
-    }),
-    db
-      .update(timerRuns)
-      .set({ entryId: secondId })
-      .where(
-        and(
-          eq(timerRuns.entryId, entry.id),
-          inArray(
-            timerRuns.id,
-            tailRuns.map(({ id }) => id),
-          ),
-        ),
-      ),
-  ]);
-  await enqueueTasks(db, userId, [entry.taskId], now);
-  return toSession(firstRows[0] ?? entry, now);
-}
-
-function listEntryRuns(db: Database, entryId: string): Promise<TimerRunRow[]> {
-  return db
+): Promise<TimeEntryRow> {
+  const { db, userId, now, statements } = write;
+  const stop = new Date(stoppedAt);
+  if (stop > now) throw validationError({ stoppedAt: "Must not be later than now" });
+  const entry = await entryForRun(write, id, runId);
+  const runs = await db
     .select()
     .from(timerRuns)
-    .where(eq(timerRuns.entryId, entryId))
+    .where(and(eq(timerRuns.userId, userId), eq(timerRuns.entryId, entry.id)))
     .orderBy(asc(timerRuns.seq), asc(timerRuns.startedAt));
+  const index = runId === undefined ? runs.length - 1 : runs.findIndex((run) => run.id === runId);
+  const target = runs[index];
+  const last = index === runs.length - 1;
+  if (target === undefined && (runId !== undefined || runs.length !== 0 || entry.endedAt !== null))
+    return entry;
+  if (target?.manual || target?.endedAtEditedAt || (last && entry.endedAtEditedAt !== null))
+    return entry;
+
+  const end = new Date(
+    Math.max(
+      entry.startedAt.getTime(),
+      (target?.startedAt ?? entry.startedAt).getTime(),
+      stop.getTime(),
+    ),
+  );
+  const previous = target?.stoppedAt ?? (last ? entry.endedAt : null);
+  if (previous !== null && end >= previous) return entry;
+  if (target !== undefined) {
+    statements.push(
+      db.update(timerRuns).set({ stoppedAt: end }).where(eq(timerRuns.id, target.id)),
+    );
+  }
+  if (last) {
+    const updated = { ...entry, endedAt: end };
+    statements.push(db.update(timeEntries).set({ endedAt: end }).where(ownEntry(userId, entry.id)));
+    return entry.endedAt === null ? mergeNeighbours(write, updated) : updated;
+  }
+  const next = runs[index + 1];
+  if (next === undefined || next.startedAt.getTime() - end.getTime() <= MERGE_GAP_MS) return entry;
+  return splitEntry(write, entry, runs, index, end);
 }
 
-function findTargetRunIndex(runs: TimerRunRow[], runId: string | undefined): number {
-  if (runId === undefined) return runs.length - 1;
-  return runs.findIndex((run) => run.id === runId);
+async function entryForRun(
+  { db, userId }: SessionWrite,
+  id: string,
+  runId?: string,
+): Promise<TimeEntryRow> {
+  if (runId !== undefined) {
+    const [run] = await db
+      .select({ entryId: timerRuns.entryId })
+      .from(timerRuns)
+      .innerJoin(
+        timeEntries,
+        and(
+          eq(timeEntries.id, id),
+          eq(timeEntries.userId, userId),
+          eq(timeEntries.taskId, timerRuns.taskId),
+        ),
+      )
+      .where(and(eq(timerRuns.id, runId), eq(timerRuns.userId, userId)));
+    if (run !== undefined) return requireEntry(db, userId, run.entryId);
+  }
+  return requireEntry(db, userId, id);
 }
 
-function maxDate(left: Date, right: Date): Date {
-  return left.getTime() >= right.getTime() ? left : right;
+function splitEntry(
+  { db, userId, statements }: SessionWrite,
+  entry: TimeEntryRow,
+  runs: TimerRunRow[],
+  index: number,
+  end: Date,
+): TimeEntryRow {
+  const first = runs.slice(0, index + 1);
+  const tail = runs.slice(index + 1);
+  const target = first.at(-1);
+  const next = tail[0];
+  if (!target || !next) return entry;
+  const changes = {
+    endedAt: end,
+    runId: target.id,
+    remindedAt: null,
+    endedAtEditedAt: null,
+    note: mergedNote(first),
+    noteEditedAt: latestDate(first.map((run) => run.noteEditedAt)),
+  };
+  const second = {
+    ...newEntry(userId, entry.taskId, next.startedAt),
+    endedAt: entry.endedAt,
+    runId: entry.runId,
+    remindedAt: entry.remindedAt,
+    endedAtEditedAt: entry.endedAtEditedAt,
+    note: mergedNote(tail),
+    noteEditedAt: latestDate(tail.map((run) => run.noteEditedAt)),
+  };
+  statements.push(
+    db.update(timeEntries).set(changes).where(ownEntry(userId, entry.id)),
+    db.insert(timeEntries).values(second),
+    db
+      .update(timerRuns)
+      .set({ entryId: second.id })
+      .where(and(eq(timerRuns.entryId, entry.id), gt(timerRuns.seq, target.seq))),
+  );
+  return { ...entry, ...changes };
 }

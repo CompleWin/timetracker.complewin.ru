@@ -335,12 +335,15 @@ async function startTask(task: Task): Promise<void> {
     await runStorageAction(() => offline.enqueueStart(task, startedAt, running.value.length));
     return;
   }
+  const idempotencyKey = crypto.randomUUID();
   try {
-    await changeTimer(() => api.startTimer(task.id));
+    await changeTimer(() => api.startTimer(task.id, undefined, { idempotencyKey }));
     await reload();
   } catch (error) {
     if (!(error instanceof api.NetworkError)) throw error;
-    await runStorageAction(() => offline.enqueueStart(task, startedAt, running.value.length));
+    await runStorageAction(() =>
+      offline.enqueueStart(task, startedAt, running.value.length, idempotencyKey),
+    );
   }
 }
 

@@ -1,19 +1,30 @@
+import type { Session } from "@stt/shared";
 import { and, eq } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Database } from "../db/client.ts";
-import { idempotencyKeys } from "../db/schema.ts";
+import { idempotencyKeys, users } from "../db/schema.ts";
+import { queueSessionChange } from "../sync/outbox.ts";
+import { toSession, type TimeEntryRow } from "../timers/time-entries.ts";
 import type { AuthedEnv } from "../env.ts";
-import { validationError } from "./errors.ts";
+import { notFound, validationError } from "./errors.ts";
 
 const IDEMPOTENCY_HEADER = "Idempotency-Key";
 const MAX_KEY_LENGTH = 128;
 const MAX_CONTROL_CODE = 0x1f;
 const DELETE_CODE = 0x7f;
 
-export type IdempotentReply<Body> = {
+export type SessionWrite = {
+  db: Database;
+  userId: string;
+  now: Date;
+  statements: BatchItem<"sqlite">[];
+};
+
+type IdempotentReply = {
   status: ContentfulStatusCode;
-  body: Body;
+  body: { session: Session };
 };
 
 export function readIdempotencyKey(c: Context<AuthedEnv>): string | null {
@@ -27,55 +38,81 @@ export function readIdempotencyKey(c: Context<AuthedEnv>): string | null {
   return value;
 }
 
-export async function runIdempotent<Body>(
+const MAX_WRITE_ATTEMPTS = 6;
+
+export async function runIdempotent(
   db: Database,
   userId: string,
   key: string | null,
   now: Date,
   status: ContentfulStatusCode,
-  action: () => Promise<Body>,
-): Promise<IdempotentReply<Body>> {
-  if (key === null) return { status, body: await action() };
-  const existing = await findReply<Body>(db, userId, key);
-  if (existing !== undefined) return existing;
-  try {
-    const body = await action();
-    await storeReply(db, userId, key, status, body, now);
-    return { status, body };
-  } catch (error) {
-    const raced = await findReply<Body>(db, userId, key);
-    if (raced !== undefined) return raced;
-    throw error;
+  prepare: (write: SessionWrite) => Promise<TimeEntryRow>,
+): Promise<IdempotentReply> {
+  for (let attempt = 1; ; attempt++) {
+    if (key !== null) {
+      const existing = await findReply(db, userId, key);
+      if (existing !== undefined) return existing;
+    }
+    const revision = await readRevision(db, userId);
+    const statements: SessionWrite["statements"] = [];
+    try {
+      const entry = await prepare({ db, userId, now, statements });
+      const body = { session: toSession(entry, now) };
+      if (statements.length > 0) statements.push(queueSessionChange(db, userId, entry.taskId, now));
+      if (key !== null) {
+        statements.push(
+          db.insert(idempotencyKeys).values({
+            userId,
+            key,
+            status,
+            body: JSON.stringify(body),
+            createdAt: now,
+          }),
+        );
+      }
+      if (statements.length > 0) {
+        await db.batch([
+          db
+            .update(users)
+            .set({ timerRevision: revision + 1 })
+            .where(eq(users.id, userId)),
+          ...statements,
+        ]);
+      }
+      return { status, body };
+    } catch (error) {
+      if (key !== null) {
+        const raced = await findReply(db, userId, key);
+        if (raced !== undefined) return raced;
+      }
+      if (attempt >= MAX_WRITE_ATTEMPTS || (await readRevision(db, userId)) === revision)
+        throw error;
+    }
   }
 }
 
-async function findReply<Body>(
+async function readRevision(db: Database, userId: string): Promise<number> {
+  const [row] = await db
+    .select({ revision: users.timerRevision })
+    .from(users)
+    .where(eq(users.id, userId));
+  if (!row) throw notFound();
+  return row.revision;
+}
+
+async function findReply(
   db: Database,
   userId: string,
   key: string,
-): Promise<IdempotentReply<Body> | undefined> {
+): Promise<IdempotentReply | undefined> {
   const row = await db.query.idempotencyKeys.findFirst({
     where: and(eq(idempotencyKeys.userId, userId), eq(idempotencyKeys.key, key)),
   });
   if (row === undefined) return undefined;
   return {
     status: row.status as ContentfulStatusCode,
-    body: JSON.parse(row.body) as Body,
+    body: JSON.parse(row.body) as IdempotentReply["body"],
   };
-}
-
-async function storeReply(
-  db: Database,
-  userId: string,
-  key: string,
-  status: ContentfulStatusCode,
-  body: unknown,
-  now: Date,
-): Promise<void> {
-  await db
-    .insert(idempotencyKeys)
-    .values({ userId, key, status, body: JSON.stringify(body), createdAt: now })
-    .onConflictDoNothing();
 }
 
 function isValidKey(value: string): boolean {

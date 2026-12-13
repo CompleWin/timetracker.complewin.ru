@@ -14,6 +14,7 @@ import {
   addManualSessionOnHome,
   editSessionById,
   expectNoQueueBanner,
+  expectPickerTasksLoaded,
   expectQueueBanner,
   getTaskSessionsWithDuration,
   getTaskWithTotal,
@@ -32,7 +33,16 @@ import {
 } from "./helpers/picker.ts";
 import { openTaskPage } from "./helpers/task-page.ts";
 import { sessionBlock } from "./helpers/timeline.ts";
-import { button, dialog, field, island, region, runningNow, textOf } from "./helpers/ui.ts";
+import {
+  button,
+  dialog,
+  field,
+  heading,
+  island,
+  region,
+  runningNow,
+  textOf,
+} from "./helpers/ui.ts";
 
 const ZONE = afternoonZone();
 const ANY_RUNNING_REGION = /^Сейчас ид/;
@@ -117,7 +127,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
   }) => {
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, anki.title);
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
@@ -172,7 +182,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
   }) => {
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, anki.title);
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
@@ -206,7 +216,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     await page.goto("/");
     const summary = island(page, "Сводка за сегодня");
     const summaryParagraphs = summary.getByRole("paragraph");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, anki.title);
     await expect(textOf(summary, "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
@@ -259,6 +269,8 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     const anki = await createTask(page, { title: "Anki" });
     await openTaskPage(page, anki);
     const todayDate = localDateRu(ZONE, localIso(ZONE, "09:00"));
+    await expect(textOf(page, "Всего: 0 мин")).toBeVisible();
+    await expect(heading(page, "Сессии")).toBeVisible();
     await expect(button(page, "Добавить сессию")).toBeEnabled();
 
     await context.setOffline(true);
@@ -360,6 +372,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     });
     await page.goto("/");
     const runningBlock = sessionBlock(page, anki.title, "10:00–идёт");
+    await expect(stopTimerButton(runningNow(page), anki.title)).toBeVisible();
     await expect(runningBlock).toBeVisible();
 
     await context.setOffline(true);

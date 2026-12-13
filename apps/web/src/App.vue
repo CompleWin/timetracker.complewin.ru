@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { CircleAlert, RefreshCw, WifiOff, type LucideIcon } from "@lucide/vue";
-import { computed, watchEffect } from "vue";
+import { computed, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
-import { RouterView, useRoute } from "vue-router";
+import { RouterView, useRoute, useRouter } from "vue-router";
 import { useAutoRefresh } from "./auto-refresh.ts";
 import AppFooter from "./components/AppFooter.vue";
 import AppHeader from "./components/AppHeader.vue";
@@ -22,6 +22,13 @@ const { t } = useI18n();
 const route = useRoute();
 const session = useSessionStore();
 const offline = useOfflineStore();
+const router = useRouter();
+watch(
+  () => session.user?.id,
+  (id, previous) => {
+    if (previous !== undefined && id === undefined && !route.meta.public) void router.replace("/");
+  },
+);
 useAutoRefresh(session.refreshTrackerSettings);
 
 const onGuestLanding = computed(() => route.meta.landing === true && session.isGuest);
@@ -38,10 +45,7 @@ const banner = computed<BannerState | null>(() => {
     return { icon: WifiOff, text: t("connection.offline") };
   }
   if (offline.ownerUserId === null) return null;
-  if (
-    offline.syncing ||
-    (offline.pendingCount > 0 && !offline.temporaryError && !offline.authPaused)
-  ) {
+  if (offline.syncing || (offline.pendingCount > 0 && !offline.temporaryError)) {
     return { icon: RefreshCw, text: t("connection.sending") };
   }
   if (offline.temporaryError && offline.pendingCount > 0) {
@@ -84,7 +88,7 @@ const mainClasses = computed(() => {
     {{ banner.text }}
   </AppBanner>
   <main :class="mainClasses">
-    <RouterView />
+    <RouterView v-if="route.meta.public || !session.isGuest" :key="session.user?.id" />
   </main>
   <AppFooter />
   <UnsentChangesDialog v-if="offline.unsentOpen" @close="offline.closeUnsentDialog" />

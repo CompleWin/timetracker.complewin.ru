@@ -87,7 +87,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
       offline.liveNotes[session.id] === draft &&
       note.value === text;
 
-    async function saveOffline(): Promise<void> {
+    async function saveOffline(retryAfterMs?: number): Promise<void> {
       if (offline.ownerUserId !== userId) return;
       try {
         await offline.enqueueEdit(
@@ -96,6 +96,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
           { note: text },
           { note: sentEditedAt },
           idempotencyKey,
+          retryAfterMs,
         );
         if (isCurrentDraft()) {
           savedText = text;
@@ -130,7 +131,9 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
         }
       } catch (error) {
         if (isRetryableError(error)) {
-          await saveOffline();
+          await saveOffline(
+            error instanceof api.HttpError ? (error.retryAfterMs ?? SAVE_DELAY_MS) : undefined,
+          );
         }
       }
     } finally {

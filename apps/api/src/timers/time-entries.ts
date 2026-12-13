@@ -1,7 +1,7 @@
 import { elapsedSec, type Session } from "@stt/shared";
 import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { tasks, timeEntries, timerRuns } from "../db/schema.ts";
+import { tasks, timeEntries, timerRuns, users } from "../db/schema.ts";
 import { notFound } from "../http/errors.ts";
 
 export type TimeEntryRow = typeof timeEntries.$inferSelect;
@@ -51,25 +51,35 @@ export async function stopRunningEntries(
   condition: SQL | undefined,
   now: Date,
 ): Promise<TimeEntryRow[]> {
-  const rows = await db
-    .update(timeEntries)
-    .set({ endedAt: stoppedAt(now) })
-    .where(and(condition, isNull(timeEntries.endedAt)))
-    .returning();
-  if (rows.length > 0) {
-    await db
+  const running = and(condition, isNull(timeEntries.endedAt));
+  const [, , rows] = await db.batch([
+    db
+      .update(users)
+      .set({ timerRevision: sql`${users.timerRevision} + 1` })
+      .where(
+        inArray(
+          users.id,
+          db.select({ userId: timeEntries.userId }).from(timeEntries).where(running),
+        ),
+      ),
+    db
       .update(timerRuns)
       .set({ stoppedAt: sql`max(${timerRuns.startedAt}, ${now.getTime()})` })
       .where(
         and(
           inArray(
             timerRuns.entryId,
-            rows.map(({ id }) => id),
+            db.select({ id: timeEntries.id }).from(timeEntries).where(running),
           ),
           isNull(timerRuns.stoppedAt),
         ),
-      );
-  }
+      ),
+    db
+      .update(timeEntries)
+      .set({ endedAt: stoppedAt(now) })
+      .where(running)
+      .returning(),
+  ]);
   return rows;
 }
 

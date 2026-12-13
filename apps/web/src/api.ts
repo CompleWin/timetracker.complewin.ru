@@ -52,6 +52,14 @@ const SERVER_NOW_HEADER = "X-Server-Now";
 const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 const RETRY_AFTER_HEADER = "Retry-After";
 
+let sessionOwner: string | null = null;
+let onUnauthorized: (() => void) | undefined;
+
+export function bindSession(userId: string | null, invalidate?: () => void): void {
+  sessionOwner = userId;
+  onUnauthorized = invalidate;
+}
+
 const healthResponse = z.object({
   env: z.string(),
   botUsername: z.string(),
@@ -99,6 +107,7 @@ export class HttpError extends Error {
 
 export type RequestOptions = {
   idempotencyKey?: string;
+  userId?: string;
 };
 
 export class NetworkError extends Error {
@@ -355,6 +364,9 @@ async function send(
   options?: RequestOptions,
 ): Promise<Response> {
   const headers: Record<string, string> = {};
+  const userId = options?.userId ?? sessionOwner;
+  if (userId !== sessionOwner) throw new HttpError(401, "unauthorized");
+  if (userId !== null && path.startsWith("/api/")) headers["X-STT-User-Id"] = userId;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (options?.idempotencyKey !== undefined) {
     headers[IDEMPOTENCY_KEY_HEADER] = options.idempotencyKey;
@@ -365,9 +377,13 @@ async function send(
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+    if (userId !== null && sessionOwner !== userId) throw new HttpError(401, "unauthorized");
+    if (response.status === 401 && userId !== null) onUnauthorized?.();
     markOnline();
     return response;
   } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (userId !== sessionOwner) throw new HttpError(401, "unauthorized");
     markOffline();
     throw new NetworkError(error);
   }

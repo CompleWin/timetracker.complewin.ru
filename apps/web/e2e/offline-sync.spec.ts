@@ -16,6 +16,7 @@ import {
   deferred,
   editSessionById,
   expectNoQueueBanner,
+  expectPickerTasksLoaded,
   expectQueueBanner,
   getTaskSessionsWithDuration,
   getTaskWithTotal,
@@ -28,7 +29,6 @@ import {
 } from "./helpers/offline-queue.ts";
 import {
   openPicker,
-  pickerTrigger,
   projectTree,
   startFromPicker,
   startTimerButton,
@@ -85,7 +85,7 @@ test.describe("Разрешение конфликтов с двух устро�
     const anki = await createTask(page, { title: "Anki" });
     await startTimer(page, anki.id);
     await page.goto("/");
-    await expect(textOf(runningNow(page), anki.title)).toBeVisible();
+    await expect(stopTimerButton(runningNow(page), anki.title)).toBeVisible();
     await secondDevice.goto("/");
     await expect(textOf(runningNow(secondDevice), anki.title)).toBeVisible();
 
@@ -120,7 +120,7 @@ test.describe("Разрешение конфликтов с двух устро�
     const anki = await createTask(page, { title: "Anki" });
     await startTimer(page, anki.id);
     await page.goto("/");
-    await expect(textOf(runningNow(page), anki.title)).toBeVisible();
+    await expect(stopTimerButton(runningNow(page), anki.title)).toBeVisible();
 
     await context.setOffline(true);
     const stoppedEarly = await stopTaskTimer(secondDevice, anki.id);
@@ -175,6 +175,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await page.goto("/");
     const savedBlock = sessionBlock(page, anki.title, "10:00–10:20");
     await expect(savedBlock).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "1 сессия")).toBeVisible();
 
     await context.setOffline(true);
     await savedBlock.click();
@@ -211,6 +212,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await page.goto("/");
     const savedBlock = sessionBlock(page, anki.title, "10:00–10:20");
     await expect(savedBlock).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "1 сессия")).toBeVisible();
 
     await context.setOffline(true);
     await editSessionById(secondDevice, created.id, { note: "Итог" });
@@ -393,12 +395,12 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, anki.title);
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
     await expect(button(page, "Добавить вручную")).toBeVisible();
     const secondTab = await context.newPage();
     await secondTab.goto("/");
-    await expect(pickerTrigger(secondTab)).toBeVisible();
+    await expectPickerTasksLoaded(secondTab, anki.title);
     await expect(textOf(island(secondTab, "Сводка за сегодня"), "0 сессий")).toBeVisible();
     await expect(button(secondTab, "Добавить вручную")).toBeVisible();
 
@@ -466,7 +468,7 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const anki = await createTask(page, { title: "Anki" });
     await page.goto("/");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, anki.title);
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
@@ -589,7 +591,7 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await setTimeZone(page, ZONE.timezoneId);
     const secretTask = await createTask(page, { title: "Секретная задача" });
     await page.goto("/");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, secretTask.title);
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
@@ -657,7 +659,7 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await loginInZone(page, ZONE);
     const task = await createTask(page, { title: "Личная задача" });
     await page.goto("/");
-    await expect(pickerTrigger(page)).toBeVisible();
+    await expectPickerTasksLoaded(page, task.title);
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);

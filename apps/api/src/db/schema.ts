@@ -27,6 +27,7 @@ const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
   telegramId: integer("telegram_id").notNull().unique(),
+  timerRevision: integer("timer_revision").notNull().default(0),
   name: text("name").notNull(),
   username: text("username"),
   photoUrl: text("photo_url"),
@@ -245,6 +246,10 @@ export const timerRuns = sqliteTable(
       .references(() => timeEntries.id, { onDelete: "cascade" }),
     startedAt: timestamp("started_at").notNull(),
     stoppedAt: timestamp("stopped_at"),
+    manual: integer("manual", { mode: "boolean" }).notNull().default(false),
+    endedAtEditedAt: timestamp("ended_at_edited_at"),
+    note: text("note").notNull().default(""),
+    noteEditedAt: timestamp("note_edited_at"),
     seq: integer("seq").notNull().default(0),
   },
   (table) => [

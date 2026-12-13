@@ -1,13 +1,19 @@
-import type { Session, UpdateSessionBody } from "@stt/shared";
-import { and, asc, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
+import type { UpdateSessionBody } from "@stt/shared";
+import { and, asc, desc, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { timeEntries, timerRuns } from "../db/schema.ts";
+import { timeEntries, timerRuns, users } from "../db/schema.ts";
 import { notFound, overlap, validationError, type FieldErrors } from "../http/errors.ts";
 import { enqueueTasks } from "../sync/outbox.ts";
 import { requireActiveTask } from "../tasks/tasks.ts";
-import { mergeNeighbours } from "./session-merge.ts";
-import { sessionChanged } from "./timers.ts";
-import { liveEntries, ownEntry, requireEntry, stoppedAt, toSession } from "./time-entries.ts";
+import type { SessionWrite } from "../http/idempotency.ts";
+import { mergeNeighbours, newEntry } from "./session-merge.ts";
+import {
+  liveEntries,
+  ownEntry,
+  requireEntry,
+  stoppedAt,
+  type TimeEntryRow,
+} from "./time-entries.ts";
 
 export type ManualSession = {
   startedAt: string;
@@ -29,31 +35,26 @@ const IN_FUTURE = "Must not be later than now";
 const NOT_AFTER_START = "Must be later than startedAt";
 
 export async function addSession(
-  db: Database,
-  userId: string,
+  write: SessionWrite,
   taskId: string,
   { note, ...interval }: ManualSession,
-  now: Date,
-): Promise<Session> {
+): Promise<TimeEntryRow> {
+  const { db, userId, now, statements } = write;
   await requireActiveTask(db, userId, taskId);
   const times = { startedAt: new Date(interval.startedAt), endedAt: new Date(interval.endedAt) };
   ensureValidTimes(times, times, now);
   await ensureNoOverlap(db, userId, taskId, times);
-  const [row] = await db
-    .insert(timeEntries)
-    .values({ id: crypto.randomUUID(), userId, taskId, ...times, note, runId: null })
-    .returning();
-  if (row === undefined) throw new Error(`Session of task ${taskId} was not added`);
-  return sessionChanged(db, await mergeNeighbours(db, row, now), now);
+  const row = { ...newEntry(userId, taskId, times.startedAt), ...times, note };
+  statements.push(db.insert(timeEntries).values(row));
+  return mergeNeighbours(write, row);
 }
 
 export async function updateSession(
-  db: Database,
-  userId: string,
+  write: SessionWrite,
   id: string,
   { note, startedAt, endedAt, fieldEditedAt }: UpdateSessionBody,
-  now: Date,
-): Promise<Session> {
+): Promise<TimeEntryRow> {
+  const { db, userId, now, statements } = write;
   const current = await requireEntry(db, userId, id);
   const startedAtStamp = fieldStamp(fieldEditedAt?.startedAt, now);
   const endedAtStamp = fieldStamp(fieldEditedAt?.endedAt, now);
@@ -71,7 +72,7 @@ export async function updateSession(
     note !== undefined && winsLww(current.noteEditedAt, noteStamp) ? note : undefined;
 
   if (nextStartedAt === undefined && nextEndedAt === undefined && nextNote === undefined) {
-    return toSession(current, now);
+    return current;
   }
 
   const changes: TimeChanges = { startedAt: nextStartedAt, endedAt: nextEndedAt };
@@ -82,33 +83,52 @@ export async function updateSession(
   ensureValidTimes(times, changes, now);
   await ensureNoOverlap(db, userId, current.taskId, times, id);
 
-  const [row] = await db
-    .update(timeEntries)
-    .set({
-      ...(nextStartedAt !== undefined && {
-        startedAt: nextStartedAt,
-        startedAtEditedAt: startedAtStamp,
-      }),
-      ...(nextEndedAt !== undefined && {
-        endedAt: nextEndedAt,
-        endedAtEditedAt: endedAtStamp,
-      }),
-      ...(nextNote !== undefined && {
-        note: nextNote,
-        noteEditedAt: noteStamp,
-      }),
-    })
-    .where(ownEntry(userId, id))
-    .returning();
-  if (row === undefined) throw notFound();
-  if (nextEndedAt !== undefined) {
-    await db
-      .update(timerRuns)
-      .set({ stoppedAt: nextEndedAt })
-      .where(and(eq(timerRuns.entryId, id), isNull(timerRuns.stoppedAt)));
+  const saved = {
+    ...(nextStartedAt !== undefined && {
+      startedAt: nextStartedAt,
+      startedAtEditedAt: startedAtStamp,
+    }),
+    ...(nextEndedAt !== undefined && {
+      endedAt: nextEndedAt,
+      endedAtEditedAt: endedAtStamp,
+    }),
+    ...(nextNote !== undefined && {
+      note: nextNote,
+      noteEditedAt: noteStamp,
+    }),
+  };
+  const row = { ...current, ...saved };
+  statements.push(db.update(timeEntries).set(saved).where(ownEntry(userId, id)));
+  const runs = () =>
+    db.select({ id: timerRuns.id }).from(timerRuns).where(eq(timerRuns.entryId, id));
+  if (nextStartedAt !== undefined) {
+    statements.push(
+      db
+        .update(timerRuns)
+        .set({ startedAt: nextStartedAt })
+        .where(eq(timerRuns.id, runs().orderBy(asc(timerRuns.seq)).limit(1))),
+    );
   }
-  const timesChanged = nextStartedAt !== undefined || nextEndedAt !== undefined;
-  return sessionChanged(db, timesChanged ? await mergeNeighbours(db, row, now) : row, now);
+  if (nextEndedAt !== undefined) {
+    statements.push(
+      db
+        .update(timerRuns)
+        .set({ stoppedAt: nextEndedAt, endedAtEditedAt: endedAtStamp })
+        .where(eq(timerRuns.id, runs().orderBy(desc(timerRuns.seq)).limit(1))),
+    );
+  }
+  if (nextNote !== undefined) {
+    statements.push(
+      db.update(timerRuns).set({ note: "", noteEditedAt: null }).where(eq(timerRuns.entryId, id)),
+      db
+        .update(timerRuns)
+        .set({ note: nextNote, noteEditedAt: noteStamp })
+        .where(eq(timerRuns.id, runs().orderBy(desc(timerRuns.seq)).limit(1))),
+    );
+  }
+  return nextStartedAt !== undefined || nextEndedAt !== undefined
+    ? mergeNeighbours(write, row)
+    : row;
 }
 
 export async function deleteSession(
@@ -117,11 +137,18 @@ export async function deleteSession(
   id: string,
   now: Date,
 ): Promise<void> {
-  const [row] = await db
-    .update(timeEntries)
-    .set({ deletedAt: now, endedAt: sql`coalesce(${timeEntries.endedAt}, ${stoppedAt(now)})` })
-    .where(ownEntry(userId, id))
-    .returning({ taskId: timeEntries.taskId });
+  const [, rows] = await db.batch([
+    db
+      .update(users)
+      .set({ timerRevision: sql`${users.timerRevision} + 1` })
+      .where(eq(users.id, userId)),
+    db
+      .update(timeEntries)
+      .set({ deletedAt: now, endedAt: sql`coalesce(${timeEntries.endedAt}, ${stoppedAt(now)})` })
+      .where(ownEntry(userId, id))
+      .returning({ taskId: timeEntries.taskId }),
+  ]);
+  const [row] = rows;
   if (row === undefined) throw notFound();
   await enqueueTasks(db, userId, [row.taskId], now);
 }

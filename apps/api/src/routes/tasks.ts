@@ -47,9 +47,9 @@ export const tasks = new Hono<AuthedEnv>()
     const body = await optionalJsonBody(c, startTimerBody);
     const startedAt = body?.startedAt === undefined ? undefined : new Date(body.startedAt);
     const db = database(c.env);
-    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 201, async () => ({
-      session: await startTimer(db, c.var.user.id, c.req.param("id"), c.var.now, startedAt),
-    }));
+    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 201, (write) =>
+      startTimer(write, c.req.param("id"), startedAt),
+    );
     return c.json(reply.body, reply.status);
   })
   .post("/:id/stop", async (c) => {
@@ -74,14 +74,8 @@ export const tasks = new Hono<AuthedEnv>()
   .post("/:id/sessions", jsonBody(createSessionBody), async (c) => {
     const key = readIdempotencyKey(c);
     const db = database(c.env);
-    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 201, async () => ({
-      session: await addSession(
-        db,
-        c.var.user.id,
-        c.req.param("id"),
-        c.req.valid("json"),
-        c.var.now,
-      ),
-    }));
+    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 201, (write) =>
+      addSession(write, c.req.param("id"), c.req.valid("json")),
+    );
     return c.json(reply.body, reply.status);
   });

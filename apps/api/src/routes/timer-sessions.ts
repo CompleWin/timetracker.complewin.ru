@@ -6,7 +6,7 @@ import { readIdempotencyKey, runIdempotent } from "../http/idempotency.ts";
 import { jsonBody, optionalJsonBody, queryParams } from "../http/validation.ts";
 import { stopSessionOffline } from "../timers/offline-stop.ts";
 import { deleteSession, updateSession } from "../timers/session-edits.ts";
-import { getSession, listPeriodSessions, stopSession } from "../timers/timers.ts";
+import { getSession, listPeriodSessions, stopSession, stopSessionById } from "../timers/timers.ts";
 
 export const timerSessions = new Hono<AuthedEnv>()
   .get("/", queryParams(sessionPeriodQuery), async (c) => {
@@ -21,15 +21,9 @@ export const timerSessions = new Hono<AuthedEnv>()
   .patch("/:id", jsonBody(updateSessionBody), async (c) => {
     const key = readIdempotencyKey(c);
     const db = database(c.env);
-    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 200, async () => ({
-      session: await updateSession(
-        db,
-        c.var.user.id,
-        c.req.param("id"),
-        c.req.valid("json"),
-        c.var.now,
-      ),
-    }));
+    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 200, (write) =>
+      updateSession(write, c.req.param("id"), c.req.valid("json")),
+    );
     return c.json(reply.body, reply.status);
   })
   .delete("/:id", async (c) => {
@@ -40,11 +34,15 @@ export const timerSessions = new Hono<AuthedEnv>()
     const key = readIdempotencyKey(c);
     const body = await optionalJsonBody(c, stopSessionBody);
     const db = database(c.env);
-    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 200, async () => ({
-      session:
-        body === undefined
-          ? await stopSession(db, c.var.user.id, c.req.param("id"), c.var.now)
-          : await stopSessionOffline(db, c.var.user.id, c.req.param("id"), body, c.var.now),
-    }));
+    if (body === undefined && key === null) {
+      return c.json({
+        session: await stopSession(db, c.var.user.id, c.req.param("id"), c.var.now),
+      });
+    }
+    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 200, (write) =>
+      body === undefined
+        ? stopSessionById(write, c.req.param("id"))
+        : stopSessionOffline(write, c.req.param("id"), body),
+    );
     return c.json(reply.body, reply.status);
   });
