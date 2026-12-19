@@ -319,10 +319,12 @@ async function saveChanges(session: Session, edited: EditedSession): Promise<voi
   const idempotencyKey = crypto.randomUUID();
   if (!isOnline.value || isLocalId(session.id)) {
     await offline.enqueueEdit(session, task, changes, fieldEditedAt, idempotencyKey);
+    if (changes.note !== undefined) offline.setLiveNote(session.id, null);
     return;
   }
   try {
     await api.updateSession(session.id, { ...changes, fieldEditedAt }, { idempotencyKey });
+    if (changes.note !== undefined) offline.setLiveNote(session.id, null);
   } catch (error) {
     await offline.enqueueEdit(
       session,
@@ -332,6 +334,7 @@ async function saveChanges(session: Session, edited: EditedSession): Promise<voi
       idempotencyKey,
       api.retryAt(error),
     );
+    if (changes.note !== undefined) offline.setLiveNote(session.id, null);
   }
 }
 

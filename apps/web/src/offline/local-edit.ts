@@ -1,6 +1,12 @@
 import type { SessionFieldEditedAt, UpdateSessionBody } from "@stt/shared";
 import type { CreateQueueRecord, StartQueueRecord } from "./types.ts";
 
+export function endedAfterStart(startedAt: string, stoppedAt: string): string {
+  const startMs = Date.parse(startedAt);
+  const stopMs = Date.parse(stoppedAt);
+  return stopMs > startMs ? stoppedAt : new Date(startMs + 1).toISOString();
+}
+
 export function applyLocalEdit(
   existing: StartQueueRecord | CreateQueueRecord,
   changes: Pick<UpdateSessionBody, "startedAt" | "endedAt" | "note">,

@@ -911,4 +911,51 @@ describe("запоздалые действия после продолжени�
       body: { sessions: [{ id: resumed.id, endedAt: AT_11_00.now, durationSec: 3600 }] },
     });
   });
+
+  it("18. онлайн-остановка по X-STT-Run-Id находит таймер после слияния с более ранней ручной сессией", async () => {
+    const { session, task } = await loginWithTask();
+    const running = await startRun(session, task.id, AT_10_00);
+    const merged = await addSession(
+      session,
+      task.id,
+      { startedAt: clockIso("09:00"), endedAt: clockSecondsIso("09:59:30"), note: "Утро" },
+      atClock("10:05"),
+    );
+    expect(merged.id).not.toBe(running.id);
+
+    const stopped = await requestStopBody(session, running.id, undefined, {
+      ...AT_10_20,
+      headers: { "X-STT-Run-Id": running.runId ?? "", "Idempotency-Key": "stop-merged-online" },
+    });
+    expect(stopped).toMatchObject({
+      status: 200,
+      body: {
+        session: {
+          id: merged.id,
+          startedAt: clockIso("09:00"),
+          endedAt: AT_10_20.now,
+          runId: running.runId,
+        },
+      },
+    });
+    expect(await getActiveTimers(session, AT_10_20)).toMatchObject({
+      status: 200,
+      body: { sessions: [] },
+    });
+
+    const continued = await startRun(session, task.id, { now: clockSecondsIso("10:20:30") });
+    expect(continued.id).toBe(merged.id);
+    expect(continued.runId).not.toBe(running.runId);
+    expectApiError(
+      await requestStopBody(session, running.id, undefined, {
+        ...AT_10_40,
+        headers: { "X-STT-Run-Id": running.runId ?? "" },
+      }),
+      "not_running",
+    );
+    expect(await getActiveTimers(session, AT_10_40)).toMatchObject({
+      status: 200,
+      body: { sessions: [{ id: merged.id, runId: continued.runId, endedAt: null }] },
+    });
+  });
 });

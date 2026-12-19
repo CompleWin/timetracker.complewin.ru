@@ -48,13 +48,20 @@ export function resolvedRecord(item: UnsentItemView, action: Resolution, now: st
     };
   }
   const journal = item.overlap?.conflictingSession;
+  const attempted = item.overlap?.attempted;
   const conflictId = record.failure?.sessionId;
   const base =
     record.kind === "edit"
       ? {
-          startedAt: record.baseStartedAt,
-          endedAt: record.baseEndedAt,
-          note: record.baseNote,
+          startedAt:
+            record.changes.startedAt === undefined && attempted
+              ? attempted.startedAt
+              : record.baseStartedAt,
+          endedAt:
+            record.changes.endedAt === undefined && !record.resume && attempted
+              ? attempted.endedAt
+              : record.baseEndedAt,
+          note: record.changes.note === undefined ? item.note : record.baseNote,
         }
       : record.kind === "stop"
         ? { ...record, endedAt: null }
@@ -89,25 +96,55 @@ export function resolvedRecord(item: UnsentItemView, action: Resolution, now: st
       changes.note = note;
       stamps.note = now;
     }
+    const resume = endedAt === null && base.endedAt !== null;
+    if (resume) stamps.endedAt = now;
     return {
       ...target,
       changes,
       fieldEditedAt: stamps,
-      resume: endedAt === null && base.endedAt !== null,
+      resume,
     };
   }
 
   const result = action.kind === "merge" && journal ? mergeSessionConflict(item, journal) : item;
   const { startedAt, endedAt, note } = result;
+  const resume = endedAt === null && base.endedAt !== null;
+  if (local) {
+    return {
+      ...target,
+      changes: { startedAt, endedAt: endedAt ?? undefined, note },
+      fieldEditedAt: { startedAt: now, endedAt: now, note: now },
+      resume,
+    };
+  }
+  const changes: EditQueueRecord["changes"] = {};
+  const stamps: SessionFieldEditedAt = {};
+  const edited = record.kind === "edit" ? record.changes : undefined;
+  if (startedAt !== base.startedAt || edited?.startedAt !== undefined) {
+    changes.startedAt = startedAt;
+    stamps.startedAt = now;
+  }
+  if (endedAt !== null && (endedAt !== base.endedAt || edited?.endedAt !== undefined)) {
+    changes.endedAt = endedAt;
+    stamps.endedAt = now;
+  }
+  if (resume) stamps.endedAt = now;
+  if (note !== item.note || edited?.note !== undefined) {
+    changes.note = note;
+    stamps.note = now;
+  }
+  if (Object.keys(changes).length === 0 && !resume) {
+    changes.startedAt = startedAt;
+    stamps.startedAt = now;
+  }
   return {
     ...target,
-    changes: { startedAt, endedAt: endedAt ?? undefined, note },
-    fieldEditedAt: { startedAt: now, endedAt: now, note: now },
-    resume: endedAt === null && base.endedAt !== null,
-    replaceSessionIds:
-      !local && conflictId
-        ? [...(record.kind === "edit" ? (record.replaceSessionIds ?? []) : []), conflictId]
-        : undefined,
+    changes,
+    fieldEditedAt: stamps,
+    resume,
+    replaceSessionIds: conflictId
+      ? [...(record.kind === "edit" ? (record.replaceSessionIds ?? []) : []), conflictId]
+      : undefined,
   };
 }
 

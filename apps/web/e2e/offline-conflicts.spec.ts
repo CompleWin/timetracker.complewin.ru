@@ -8,6 +8,7 @@ import {
   shortDateRu,
 } from "./helpers/afternoon.ts";
 import {
+  addSession,
   archiveProject,
   archiveTask,
   createProject,
@@ -21,6 +22,7 @@ import { loginAs } from "./helpers/auth.ts";
 import { expectNoHorizontalScroll, PHONE_VIEWPORT } from "./helpers/layout.ts";
 import {
   addManualSessionOnHome,
+  deferred,
   deleteTaskById,
   editSessionById,
   expectNoQueueBanner,
@@ -46,6 +48,7 @@ import {
 import { openTaskPage } from "./helpers/task-page.ts";
 import { sessionBlock } from "./helpers/timeline.ts";
 import { button, chooseRadio, dialog, field, heading, island, textOf } from "./helpers/ui.ts";
+import { urlMatching } from "./helpers/url.ts";
 
 const ZONE = afternoonZone();
 const CYRILLIC = /[А-Яа-яЁё]/;
@@ -682,4 +685,249 @@ test("14. правка существующей сессии заменяет к
       note: LOGGED_NOTE + "\nПлан Anki",
     },
   ]);
+});
+
+test("14. конфликт правки показывает актуальный конец с сервера и не откатывает нетронутые поля с другого устройства", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  const initial = await addLocalSession(page, ZONE, task.id, {
+    start: "09:30",
+    end: "10:00",
+    note: "Старая",
+  });
+  await page.goto("/");
+  const block = sessionBlock(page, task.title, "09:30–10:00");
+  await expect(block).toBeVisible();
+  await expect(pickerTrigger(page)).toBeVisible();
+
+  await context.setOffline(true);
+  await block.click();
+  const form = dialog(page, "Сессия");
+  await field(form, "Начало").fill(localInput(ZONE, "09:10"));
+  await button(form, "Сохранить").click();
+  await expect(form).toBeHidden();
+
+  await editSessionById(secondDevice, initial.id, {
+    endedAt: utcIso("10:15"),
+    note: "Новая",
+  });
+  await addLocalSession(secondDevice, ZONE, task.id, {
+    start: "09:00",
+    end: "09:20",
+    note: "",
+  });
+
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+  await expect(textOf(modal, "09:10–10:15")).toBeVisible();
+  await expect(textOf(modal, "09:00–10:15")).toBeVisible();
+  await chooseRadio(modal, "Как на устройстве");
+  await button(modal, "Оставить 09:10–10:15").click();
+  await expectNoQueueBanner(page);
+
+  expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toMatchObject([
+    {
+      id: initial.id,
+      startedAt: utcIso("09:10"),
+      endedAt: utcIso("10:15"),
+      note: "Новая",
+    },
+  ]);
+});
+
+test("14. при остановке таймера на другом устройстве конфликт правки показывает его актуальный конец и сохраняет завершенную сессию", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  const initial = await startTimer(page, task.id);
+  await editSessionById(page, initial.id, { startedAt: utcIso("10:00") });
+  await page.goto("/");
+  const block = sessionBlock(page, task.title, "10:00–идёт");
+  await expect(block).toBeVisible();
+  await expect(pickerTrigger(page)).toBeVisible();
+
+  await context.setOffline(true);
+  await block.click();
+  const form = dialog(page, "Сессия");
+  await field(form, "Начало").fill(localInput(ZONE, "09:20"));
+  await button(form, "Сохранить").click();
+  await expect(form).toBeHidden();
+
+  await editSessionById(secondDevice, initial.id, { endedAt: utcIso("10:15") });
+  await addLocalSession(secondDevice, ZONE, task.id, {
+    start: "09:00",
+    end: "09:30",
+    note: "",
+  });
+
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+  await expect(textOf(modal, "09:20–10:15")).toBeVisible();
+  await expect(textOf(modal, "09:00–10:15")).toBeVisible();
+  await button(modal, "Сохранить 09:00–10:15").click();
+  await expectNoQueueBanner(page);
+
+  expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toMatchObject([
+    {
+      id: initial.id,
+      startedAt: utcIso("09:00"),
+      endedAt: utcIso("10:15"),
+    },
+  ]);
+});
+
+test("14. повторная правка времени без сети после выбора объединения сбрасывает замену и сохраняет обе сессии", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  const initial = await addLocalSession(page, ZONE, task.id, {
+    start: "08:00",
+    end: "08:30",
+  });
+  await page.goto("/");
+  const block = sessionBlock(page, task.title, "08:00–08:30");
+  await expect(block).toBeVisible();
+  await expect(pickerTrigger(page)).toBeVisible();
+
+  await context.setOffline(true);
+  await block.click();
+  const form = dialog(page, "Сессия");
+  await field(form, "Конец").fill(localInput(ZONE, "09:30"));
+  await button(form, "Сохранить").click();
+  await expect(form).toBeHidden();
+
+  const conflict = await addLocalSession(secondDevice, ZONE, task.id, {
+    start: "09:15",
+    end: "09:45",
+  });
+  await context.setOffline(false);
+  await expect(sessionBlock(page, task.title, LOGGED_INTERVAL)).toBeVisible();
+  const modal = await openUnsentDialog(page);
+
+  await context.setOffline(true);
+  await button(modal, "Сохранить 08:00–09:45").click();
+  await expect(modal).toBeHidden();
+
+  await sessionBlock(page, task.title, "08:00–09:45").click();
+  const editAgain = dialog(page, "Сессия");
+  await field(editAgain, "Конец").fill(localInput(ZONE, "09:00"));
+  await button(editAgain, "Сохранить").click();
+  await expect(editAgain).toBeHidden();
+
+  await context.setOffline(false);
+  await expectNoQueueBanner(page);
+  expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: initial.id,
+        startedAt: utcIso("08:00"),
+        endedAt: utcIso("09:00"),
+      }),
+      expect.objectContaining({
+        id: conflict.id,
+        startedAt: utcIso("09:15"),
+        endedAt: utcIso("09:45"),
+      }),
+    ]),
+  );
+});
+
+test("14. ручная правка не блокируется устаревшей копией конфликтующей сессии в снимке", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  const conflict = await addLocalSession(page, ZONE, task.id, {
+    start: "09:00",
+    end: "09:25",
+  });
+  await page.goto("/");
+  await expect(sessionBlock(page, task.title, "09:00–09:25")).toBeVisible();
+  await expect(pickerTrigger(page)).toBeVisible();
+
+  await context.setOffline(true);
+  await addManualSessionOnHome(page, ZONE, {
+    taskTitle: task.title,
+    start: "09:30",
+    end: "10:00",
+  });
+
+  await editSessionById(secondDevice, conflict.id, {
+    startedAt: utcIso("09:15"),
+    endedAt: utcIso("09:45"),
+  });
+
+  const holdReads = deferred();
+  await context.route(urlMatching("/api/sessions"), async (route) => {
+    if (route.request().method() === "GET") await holdReads.promise;
+    await route.continue();
+  });
+
+  try {
+    await context.setOffline(false);
+    const modal = await openUnsentDialog(page);
+    await context.setOffline(true);
+    await button(modal, "Задать вручную").click();
+    await field(modal, "Начало").fill("09:00");
+    await field(modal, "Конец").fill("09:10");
+    await expect(textOf(modal, "Без пересечений")).toBeVisible();
+    await expect(button(modal, "Сохранить 09:00–09:10")).toBeEnabled();
+    await button(modal, "Сохранить 09:00–09:10").click();
+    await expect(modal).toBeHidden();
+
+    await context.setOffline(false);
+    holdReads.resolve();
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toHaveLength(2);
+  } finally {
+    holdReads.resolve();
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+
+test("14. при конфликте с сессией через полночь в ручной правке доступны поля с датой", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, task.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+  await context.setOffline(true);
+  await addManualSessionOnHome(page, ZONE, {
+    taskTitle: task.title,
+    start: "00:05",
+    end: "00:25",
+  });
+
+  await addSession(secondDevice, task.id, {
+    startedAt: localIso(ZONE, "23:40", 1),
+    endedAt: localIso(ZONE, "00:15", 0),
+  });
+
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+  await button(modal, "Задать вручную").click();
+  await expect(field(modal, "Начало")).toHaveAttribute("type", "datetime-local");
+  await expect(field(modal, "Конец")).toHaveAttribute("type", "datetime-local");
+  await field(modal, "Начало").fill(localInput(ZONE, "00:15"));
+  await field(modal, "Конец").fill(localInput(ZONE, "00:35"));
+  await expect(textOf(modal, "Без пересечений")).toBeVisible();
+  await button(modal, "Сохранить 00:15–00:35").click();
+  await expectNoQueueBanner(page);
 });

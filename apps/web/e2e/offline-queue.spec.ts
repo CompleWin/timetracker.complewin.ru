@@ -12,6 +12,7 @@ import { loginAs } from "./helpers/auth.ts";
 import { clockIn, expectClockTicks, readClockSec } from "./helpers/clock.ts";
 import {
   addManualSessionOnHome,
+  deferred,
   editSessionById,
   expectNoQueueBanner,
   expectPickerTasksLoaded,
@@ -43,6 +44,7 @@ import {
   runningNow,
   textOf,
 } from "./helpers/ui.ts";
+import { urlMatching } from "./helpers/url.ts";
 
 const ZONE = afternoonZone();
 const ANY_RUNNING_REGION = /^Сейчас ид/;
@@ -401,6 +403,57 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
         note: "",
       },
     ]);
+  });
+
+  test("5. очистка заметки в «Сессия» без сети не перекрывается предыдущей подтверждённой заметкой таймера", async ({
+    page,
+    context,
+  }) => {
+    const anki = await createTask(page, { title: "Anki" });
+    const started = await startTimer(page, anki.id);
+    await editSessionById(page, started.id, { startedAt: localIso(ZONE, "10:00") });
+    await page.goto("/");
+    const runningBlock = sessionBlock(page, anki.title, "10:00–идёт");
+    const active = runningNow(page);
+    await expect(runningBlock).toBeVisible();
+
+    const holdReads = deferred();
+    await context.route(urlMatching("/api/sessions"), async (route) => {
+      if (route.request().method() === "GET") await holdReads.promise;
+      await route.continue();
+    });
+
+    try {
+      await button(active, "Написать заметку: Anki").click();
+      const noteField = active.getByLabel("Заметка: Anki", { exact: true });
+      await noteField.fill("Черновик");
+      await expect(textOf(active, "Сохранено")).toBeVisible();
+      await noteField.press("Enter");
+
+      await context.setOffline(true);
+      await runningBlock.click();
+      const form = dialog(page, "Сессия");
+      await expect(field(form, "Заметка")).toHaveValue("Черновик");
+      await field(form, "Заметка").fill("");
+      await field(form, "Конец").fill(localInput(ZONE, "10:25"));
+      await button(form, "Сохранить").click();
+      await expect(form).toBeHidden();
+
+      const stoppedBlock = sessionBlock(page, anki.title, "10:00–10:25");
+      await stoppedBlock.click();
+      await expect(field(dialog(page, "Сессия"), "Заметка")).toHaveValue("");
+      await button(dialog(page, "Сессия"), "Закрыть").click();
+
+      await context.setOffline(false);
+      holdReads.resolve();
+      await expectNoQueueBanner(page);
+      expect(await getTaskSessionsWithDuration(page, anki.id)).toMatchObject([
+        { id: started.id, note: "" },
+      ]);
+    } finally {
+      holdReads.resolve();
+      await context.unrouteAll({ behavior: "ignoreErrors" });
+    }
   });
 
   test("13. без сети конец раньше начала и пересечение с известной сессией показывают ошибки и не добавляют запись в очередь", async ({

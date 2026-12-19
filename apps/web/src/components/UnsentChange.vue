@@ -153,12 +153,13 @@ const validation = computed(() => {
     return t("sessions.error.future");
   if (intersection.value) return "";
   const { taskId, record } = props.item;
+  const conflictId = record.failure?.sessionId;
   const snapshot = offline.snapshot;
   const sessions = [
     ...(snapshot?.activeSessions ?? []),
     ...(snapshot?.lastDay?.weekSessions ?? []),
     ...(snapshot?.taskDetails[taskId]?.sessions ?? []),
-  ];
+  ].filter((session) => session.id !== conflictId);
   if (
     hasKnownOverlap(
       sessions,
@@ -226,7 +227,7 @@ async function submit() {
       :time-zone
     />
     <UnsentSessionPreview v-else-if="!manual" :range="range(item)" :note="item.note" />
-    <UnsentManualFields v-if="manual" v-model="draft" :initial="item" :time-zone />
+    <UnsentManualFields v-if="manual" v-model="draft" :initial="item" :journal :time-zone />
     <fieldset
       v-else-if="options.length"
       :disabled="busy"

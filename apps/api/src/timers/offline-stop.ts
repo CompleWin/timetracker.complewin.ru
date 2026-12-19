@@ -59,7 +59,7 @@ export async function stopSessionOffline(
   return splitEntry(write, entry, runs, index, end);
 }
 
-async function entryForRun(
+export async function entryForRun(
   { db, userId }: SessionWrite,
   id: string,
   runId?: string,

@@ -1,17 +1,33 @@
 <script setup lang="ts">
 import { Clock } from "@lucide/vue";
-import { SESSION_NOTE_MAX_LENGTH, toDateTimeLocal } from "@stt/shared";
+import { SESSION_NOTE_MAX_LENGTH, toDateTimeLocal, type SessionOverlap } from "@stt/shared";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { serverNowMs } from "../server-clock.ts";
 import { editedTime, type EditedSession } from "../session-form.ts";
 
-const props = defineProps<{ initial: EditedSession; timeZone: string | null }>();
+const props = defineProps<{
+  initial: EditedSession;
+  journal?: SessionOverlap["conflictingSession"];
+  timeZone: string | null;
+}>();
 const edit = defineModel<EditedSession | null>({ required: true });
 const { t } = useI18n();
 const startValue = toDateTimeLocal(props.initial.startedAt, props.timeZone);
 const endValue = props.initial.endedAt && toDateTimeLocal(props.initial.endedAt, props.timeZone);
 const date = startValue.split("T")[0];
-const withDates = endValue !== null && endValue.split("T")[0] !== date;
+const todayDate = toDateTimeLocal(new Date(serverNowMs()).toISOString(), props.timeZone).split(
+  "T",
+)[0];
+const journalDates = props.journal
+  ? [props.journal.startedAt, props.journal.endedAt]
+      .filter((value): value is string => value !== null)
+      .map((value) => toDateTimeLocal(value, props.timeZone).split("T")[0])
+  : [];
+const withDates =
+  (endValue !== null && endValue.split("T")[0] !== date) ||
+  (endValue === null && date !== todayDate) ||
+  journalDates.some((other) => other !== date);
 const fields = ref([
   { key: "start", label: "sessions.start", value: withDates ? startValue : startValue.slice(11) },
   {

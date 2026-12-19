@@ -250,6 +250,7 @@ export function toUnsentView(
   record: QueueRecord,
   tasksById: Map<string, Task>,
   projectsById: Map<string, Project>,
+  sessionsById?: Map<string, Session>,
 ): UnsentItemView {
   const task = tasksById.get(record.taskId);
   const projectId = task?.projectId ?? record.projectId;
@@ -288,11 +289,18 @@ export function toUnsentView(
       note: record.note,
     };
   }
+  const attempted = record.failure?.overlap?.attempted;
+  const serverSession = sessionsById?.get(record.sessionId);
   return {
     ...common,
-    startedAt: record.changes.startedAt ?? record.baseStartedAt,
-    endedAt: record.resume ? null : (record.changes.endedAt ?? record.baseEndedAt),
-    note: record.changes.note ?? record.baseNote,
+    startedAt: attempted?.startedAt ?? record.changes.startedAt ?? record.baseStartedAt,
+    endedAt:
+      attempted !== undefined
+        ? attempted.endedAt
+        : record.resume
+          ? null
+          : (record.changes.endedAt ?? record.baseEndedAt),
+    note: record.changes.note ?? serverSession?.note ?? record.baseNote,
   };
 }
 

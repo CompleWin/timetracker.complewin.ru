@@ -196,11 +196,31 @@ test("1. без сети в панели выбора выключены «Со�
   await expect(addFromNotion).toBeVisible();
   await page.keyboard.press("Escape");
 
+  await page.route(urlMatching(`/api/tasks/${task.id}`), async (route) => {
+    if (!online || route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const body = (await response.json()) as { task: Record<string, unknown> };
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        task: {
+          ...body.task,
+          notionPageUrl: "https://www.notion.so/00000000000040008000000000000001",
+        },
+      },
+    });
+  });
+
   await openTaskPage(page, task);
   const taskActions = [
     button(page, "Изменить задачу"),
     button(page, "В архив"),
     button(page, "Удалить задачу"),
+    field(page, "Блок времени в Notion"),
   ];
   await expectButtons(taskActions, { enabled: true });
 

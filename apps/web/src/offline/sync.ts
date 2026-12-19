@@ -3,7 +3,7 @@ import * as api from "../api.ts";
 import { changeQueue } from "./db.ts";
 import { pendingRecords } from "./projection.ts";
 import { isLocalId, type EditQueueRecord, type QueueFailure, type QueueRecord } from "./types.ts";
-import { applyLocalEdit } from "./local-edit.ts";
+import { applyLocalEdit, endedAfterStart } from "./local-edit.ts";
 
 export type SyncOutcome = {
   changed: boolean;
@@ -227,7 +227,23 @@ async function confirmRecord(record: QueueRecord, change: SessionChange): Promis
         item.changes.endedAt === undefined
       ) {
         // A rejected start-time edit must not reopen an independently stopped run.
-        put.push({ ...item, baseEndedAt: session.endedAt, resume: false, sessionId: session.id });
+        const failure =
+          item.failure?.overlap === undefined
+            ? item.failure
+            : {
+                ...item.failure,
+                overlap: {
+                  ...item.failure.overlap,
+                  attempted: { ...item.failure.overlap.attempted, endedAt: session.endedAt },
+                },
+              };
+        put.push({
+          ...item,
+          baseEndedAt: session.endedAt,
+          resume: false,
+          sessionId: session.id,
+          failure,
+        });
         continue;
       }
       if (
@@ -301,15 +317,50 @@ async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise
           local =
             item.kind === "edit"
               ? applyLocalEdit(local, item.changes, item.fieldEditedAt)
-              : applyLocalEdit(local, { endedAt: item.stoppedAt }, {});
+              : applyLocalEdit(
+                  local,
+                  { endedAt: endedAfterStart(local.startedAt, item.stoppedAt) },
+                  {},
+                );
           remove.push(item.id);
         }
       }
       rejected = local;
+    } else if (record.kind === "edit") {
+      rejected = reconcileRejectedEdit(record, failure);
     }
     const failed: QueueRecord = { ...rejected, status: "failed", attempted: false, failure };
     return { result: undefined, put: [failed], remove };
   });
+}
+
+function reconcileRejectedEdit(record: EditQueueRecord, failure: QueueFailure): EditQueueRecord {
+  const attempted = failure.overlap?.attempted;
+  if (attempted === undefined) return record;
+  const changes = { ...record.changes };
+  const fieldEditedAt = { ...record.fieldEditedAt };
+  let { baseStartedAt, baseEndedAt, resume } = record;
+  if (changes.startedAt === undefined) {
+    baseStartedAt = attempted.startedAt;
+  } else if (Date.parse(changes.startedAt) !== Date.parse(attempted.startedAt)) {
+    delete changes.startedAt;
+    delete fieldEditedAt.startedAt;
+    baseStartedAt = attempted.startedAt;
+  }
+  if (changes.endedAt === undefined && !resume) {
+    baseEndedAt = attempted.endedAt;
+  } else if (
+    (changes.endedAt !== undefined &&
+      (attempted.endedAt === null ||
+        Date.parse(changes.endedAt) !== Date.parse(attempted.endedAt))) ||
+    (resume && attempted.endedAt !== null)
+  ) {
+    delete changes.endedAt;
+    delete fieldEditedAt.endedAt;
+    resume = false;
+    baseEndedAt = attempted.endedAt;
+  }
+  return { ...record, baseStartedAt, baseEndedAt, resume, changes, fieldEditedAt };
 }
 
 function classifyError(error: unknown): DeliveryStep {

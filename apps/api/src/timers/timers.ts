@@ -11,6 +11,7 @@ import { notRunning, validationError } from "../http/errors.ts";
 import type { SessionWrite } from "../http/idempotency.ts";
 import { enqueueTasks } from "../sync/outbox.ts";
 import { requireActiveTask, requireTask } from "../tasks/tasks.ts";
+import { entryForRun } from "./offline-stop.ts";
 import { ensureNoOverlap } from "./session-edits.ts";
 import { newEntry, resumeRecentSession } from "./session-merge.ts";
 import {
@@ -89,20 +90,21 @@ export async function stopRun(
 }
 
 export async function stopSessionById(
-  { db, userId, now, statements }: SessionWrite,
+  write: SessionWrite,
   id: string,
   expectedRunId?: string,
 ): Promise<TimeEntryRow> {
-  const row = await requireEntry(db, userId, id);
+  const { db, userId, now, statements } = write;
+  const row = await entryForRun(write, id, expectedRunId);
   if (row.endedAt !== null || (expectedRunId !== undefined && row.runId !== expectedRunId))
     throw notRunning();
   const endedAt = new Date(Math.max(now.getTime(), row.startedAt.getTime()));
   statements.push(
-    db.update(timeEntries).set({ endedAt }).where(ownEntry(userId, id)),
+    db.update(timeEntries).set({ endedAt }).where(ownEntry(userId, row.id)),
     db
       .update(timerRuns)
       .set({ stoppedAt: endedAt })
-      .where(and(eq(timerRuns.entryId, id), isNull(timerRuns.stoppedAt))),
+      .where(and(eq(timerRuns.entryId, row.id), isNull(timerRuns.stoppedAt))),
   );
   return { ...row, endedAt };
 }

@@ -5,7 +5,7 @@ import {
   restoreTask,
   type Resolution,
 } from "../offline/resolution.ts";
-import { applyLocalEdit } from "../offline/local-edit.ts";
+import { applyLocalEdit, endedAfterStart } from "../offline/local-edit.ts";
 import {
   MAX_RUNNING_TIMERS,
   type DayRange,
@@ -114,8 +114,23 @@ export const useOfflineStore = defineStore("offline", () => {
     return map;
   });
 
+  const sessionsById = computed(() => {
+    const map = new Map<string, Session>();
+    for (const detail of Object.values(snapshot.value?.taskDetails ?? {})) {
+      for (const session of detail.sessions) map.set(session.id, session);
+    }
+    for (const session of snapshot.value?.lastDay?.weekSessions ?? []) map.set(session.id, session);
+    for (const session of snapshot.value?.lastDay?.todaySessions ?? []) {
+      map.set(session.id, session);
+    }
+    for (const session of snapshot.value?.activeSessions ?? []) map.set(session.id, session);
+    return map;
+  });
+
   const unsentItems = computed<UnsentItemView[]>(() =>
-    failed.value.map((record) => toUnsentView(record, tasksById.value, projectsById.value)),
+    failed.value.map((record) =>
+      toUnsentView(record, tasksById.value, projectsById.value, sessionsById.value),
+    ),
   );
 
   function ensureListeners(): void {
@@ -479,9 +494,9 @@ export const useOfflineStore = defineStore("offline", () => {
             const link = links.get(session.id);
             if (isLocalId(session.id) && !link && !local) throw new StorageWriteError();
             if (local && !local.attempted) {
-              const endedAt =
-                Date.parse(stoppedAt) < Date.parse(local.startedAt) ? local.startedAt : stoppedAt;
-              put.push(applyLocalEdit(local, { endedAt }, {}));
+              put.push(
+                applyLocalEdit(local, { endedAt: endedAfterStart(local.startedAt, stoppedAt) }, {}),
+              );
               continue;
             }
             const stop: StopQueueRecord = {
@@ -587,8 +602,10 @@ export const useOfflineStore = defineStore("offline", () => {
             !previous.attempted &&
             previous.status === "pending"
           ) {
+            const timeChanged = changes.startedAt !== undefined || changes.endedAt !== undefined;
             const merged: EditQueueRecord = {
               ...previous,
+              replaceSessionIds: timeChanged ? undefined : previous.replaceSessionIds,
               resume: changes.endedAt !== undefined ? false : previous.resume,
               changes: { ...previous.changes, ...changes },
               fieldEditedAt: { ...previous.fieldEditedAt, ...fieldEditedAt },
