@@ -2,7 +2,13 @@ import type { SessionChange } from "@stt/shared";
 import * as api from "../api.ts";
 import { changeQueue } from "./db.ts";
 import { pendingRecords } from "./projection.ts";
-import { isLocalId, type EditQueueRecord, type QueueFailure, type QueueRecord } from "./types.ts";
+import {
+  endsTimer,
+  isLocalId,
+  type EditQueueRecord,
+  type QueueFailure,
+  type QueueRecord,
+} from "./types.ts";
 import { applyLocalEdit, endedAfterStart } from "./local-edit.ts";
 
 export type SyncOutcome = {
@@ -100,11 +106,15 @@ async function syncUserQueue(
 
   while (isOwner()) {
     const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
-      const next = pendingRecords(records).find(
-        (item) =>
-          !blockedTargets.has(targetOf(item)) &&
-          (item.kind === "start" || item.kind === "create" || !isLocalId(item.sessionId)),
-      );
+      // A restart has its own local ID and may already have become a completed interval.
+      const waitingForStop = new Set<string>();
+      const next = pendingRecords(records).find((item) => {
+        if (endsTimer(item)) waitingForStop.add(item.taskId);
+        if (blockedTargets.has(targetOf(item))) return false;
+        if (item.kind === "start" || item.kind === "create")
+          return !waitingForStop.has(item.taskId);
+        return !isLocalId(item.sessionId);
+      });
       if (next === undefined || next.attempted) return { result: next };
       const claimed = { ...next, attempted: true };
       return { result: claimed, put: [claimed] };

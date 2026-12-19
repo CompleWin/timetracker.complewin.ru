@@ -1,7 +1,7 @@
 import { elapsedSec, type Session, type SessionWithTask, type Task } from "@stt/shared";
 import * as api from "./api.ts";
 import { isOnline } from "./connection.ts";
-import { isLocalId, StorageWriteError } from "./offline/types.ts";
+import { endsTimer, isLocalId, StorageWriteError } from "./offline/types.ts";
 import { serverNowMs } from "./server-clock.ts";
 import { useOfflineStore } from "./stores/offline.ts";
 
@@ -27,7 +27,10 @@ export async function startTaskTimer(task: Task, activeCount: number): Promise<v
   const offline = useOfflineStore();
   const startedAt = new Date(serverNowMs()).toISOString();
   await persistTimerAction(async () => {
-    if (!isOnline.value) {
+    if (
+      !isOnline.value ||
+      offline.pending.some((item) => item.taskId === task.id && endsTimer(item))
+    ) {
       await offline.enqueueStart(task, startedAt, activeCount);
       return;
     }

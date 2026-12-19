@@ -366,6 +366,7 @@ async function request(
   options?: RequestOptions,
 ): Promise<unknown> {
   const sentAtMs = Date.now();
+  const owner = sessionOwner;
   const response = await send(method, path, body, options);
   rememberServerNow(response.headers.get(SERVER_NOW_HEADER), sentAtMs, Date.now());
   if (!response.ok) {
@@ -381,7 +382,15 @@ async function request(
       sessionId,
     );
   }
-  return response.status === 204 ? null : response.json();
+  if (response.status === 204) return null;
+  try {
+    return await response.json();
+  } catch (error) {
+    if (owner !== sessionOwner) throw new HttpError(401, "unauthorized");
+    // The server may have committed the change before the response body was interrupted.
+    if (options?.idempotencyKey !== undefined) throw new NetworkError(error);
+    throw error;
+  }
 }
 
 async function send(

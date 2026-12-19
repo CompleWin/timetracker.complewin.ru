@@ -6,7 +6,7 @@ import {
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
-import type { EditQueueRecord, QueueFailure, QueueRecord } from "./types.ts";
+import type { EditQueueRecord, QueueFailure, QueueRecord, StopQueueRecord } from "./types.ts";
 
 export type UnsentItemView = {
   id: string;
@@ -53,6 +53,10 @@ function projectEdit(
   };
 }
 
+function matchesRun(stop: StopQueueRecord, session: Session): boolean {
+  return stop.runId === null || stop.runId === session.runId;
+}
+
 export function projectActiveSessions(
   serverActive: readonly SessionWithTask[],
   records: readonly QueueRecord[],
@@ -76,7 +80,8 @@ export function projectActiveSessions(
         task: taskSummary(record, tasksById),
       });
     } else if (record.kind === "stop") {
-      map.delete(record.sessionId);
+      const current = map.get(record.sessionId);
+      if (current && matchesRun(record, current)) map.delete(record.sessionId);
     } else if (record.kind === "edit") {
       for (const id of record.replaceSessionIds ?? []) map.delete(id);
       const existing = map.get(record.sessionId);
@@ -131,7 +136,7 @@ export function projectPeriodSessions(
       });
     } else if (record.kind === "stop") {
       const existing = map.get(record.sessionId);
-      if (existing === undefined) continue;
+      if (existing === undefined || !matchesRun(record, existing)) continue;
       const endedAt = maxIso(existing.startedAt, record.stoppedAt);
       map.set(record.sessionId, {
         ...existing,
@@ -186,7 +191,7 @@ export function projectTaskSessions(
       });
     } else if (record.kind === "stop") {
       const existing = map.get(record.sessionId);
-      if (existing === undefined) continue;
+      if (existing === undefined || !matchesRun(record, existing)) continue;
       const endedAt = maxIso(existing.startedAt, record.stoppedAt);
       map.set(record.sessionId, {
         ...existing,

@@ -7,7 +7,6 @@ import {
   type HiddenGap,
   type NotionDatabase,
   type Project,
-  type Session,
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
@@ -135,13 +134,17 @@ const projectsById = computed(
   () => new Map(projects.value.map((project) => [project.id, project])),
 );
 const activeProjects = computed(() => projects.value.filter((project) => !project.archived));
-const knownSessions = computed<Session[]>(() => {
-  const byId = new Map<string, Session>();
-  for (const session of [...weekSessions.value, ...recentTodaySessions.value, ...running.value]) {
-    byId.set(session.id, session);
-  }
-  return [...byId.values()];
-});
+// Manual input can target any date, including pending sessions outside the displayed week.
+const knownSessions = computed(() =>
+  projectPeriodSessions(
+    [...serverWeekSessions.value, ...serverTodaySessions.value, ...serverRunning.value],
+    offline.records,
+    tasksById.value,
+    -Infinity,
+    Infinity,
+    now.value,
+  ),
+);
 
 const lastStartedTaskId = computed(() => recentTasks(tasks.value, 1)[0]?.id ?? null);
 

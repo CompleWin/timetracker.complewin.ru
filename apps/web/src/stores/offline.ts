@@ -145,7 +145,9 @@ export const useOfflineStore = defineStore("offline", () => {
       if (changedUserId !== ownerUserId.value) return;
       if (source === "server" && navigator.onLine) markOnline();
       void reloadQueueFromDb(source === "server").then(() => {
+        if (changedUserId !== ownerUserId.value) return;
         syncVersion.value += 1;
+        if (isOnline.value) void resumeQueue();
       });
     });
   }
@@ -464,7 +466,7 @@ export const useOfflineStore = defineStore("offline", () => {
         idempotencyKey: sent?.idempotencyKey ?? crypto.randomUUID(),
         attempted: sent !== undefined,
         retryAt: sent?.retryAt,
-        createdAt: nextTimestamp(),
+        createdAt: nextTimestamp(records.value.at(-1)?.createdAt),
         status: "pending",
       };
       await putQueueRecord(record);

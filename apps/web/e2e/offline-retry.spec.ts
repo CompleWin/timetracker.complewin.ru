@@ -5,17 +5,21 @@ import {
   localDateRu,
   localInput,
   localIso,
+  localTime,
   loginInZone,
 } from "./helpers/afternoon.ts";
 import { activeTimers, createTask, startTimer } from "./helpers/api.ts";
 import {
   addManualSessionOnHome,
+  deferred,
   expectNoQueueBanner,
   expectPickerTasksLoaded,
   expectQueueBanner,
   getTaskSessionsWithDuration,
+  selectTaskInSessionDialog,
   STATUS_OFFLINE_SAVED,
   STATUS_RETRY,
+  stopTaskTimer,
   SYNC_TIMEOUT_MS,
 } from "./helpers/offline-queue.ts";
 import { startFromPicker, startTimerButton, stopTimerButton } from "./helpers/picker.ts";
@@ -292,4 +296,174 @@ test("22. перезагрузка сохраняет паузу Retry-After и 
   await expectNoQueueBanner(page);
   expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([{ durationSec: 1_800 }]);
   await retry.expectOneRetry();
+});
+
+test.describe("Повторная отправка и сверка офлайн-данных", () => {
+  test("новый запуск дожидается повтора остановки после 503", async ({ page, context }) => {
+    const task = await createTask(page, { title: "Anki" });
+    const first = await startTimer(page, task.id);
+    await openTaskPage(page, task);
+    const retry = await failFirst(context, [`/api/sessions/${first.id}/stop`], "POST", 503, 4);
+    const starts: number[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === `/api/tasks/${task.id}/start`)
+        starts.push(Date.now());
+    });
+
+    await stopTimerButton(page, task.title).click();
+    await expectQueueBanner(page, STATUS_RETRY);
+    await startTimerButton(page, task.title).click();
+    expect(Date.now()).toBeLessThan(retry.deadline());
+    await expect(stopTimerButton(page, task.title)).toBeVisible();
+    await expectNoQueueBanner(page);
+    await retry.expectOneRetry();
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toBeGreaterThanOrEqual(retry.deadline());
+    const sessions = await getTaskSessionsWithDuration(page, task.id);
+    expect(sessions).toMatchObject([{ id: first.id, endedAt: null, runId: expect.any(String) }]);
+    expect(sessions[0]).not.toMatchObject({ runId: first.id });
+  });
+
+  test("уже открытая вкладка повторяет остановку после 429 и закрытия первой", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Чтение" });
+    const first = await startTimer(page, task.id);
+    const other = await context.newPage();
+    await page.goto("/");
+    await other.goto("/");
+    const stop = stopTimerButton(runningNow(other), task.title);
+    await expect(stop).toBeVisible();
+    const retry = await failFirst(context, [`/api/sessions/${first.id}/stop`], "POST", 429, 4);
+
+    await stopTimerButton(runningNow(page), task.title).click();
+    await expectQueueBanner(page, STATUS_RETRY);
+    await expect(stop).toBeHidden();
+    await page.close();
+    expect(Date.now()).toBeLessThan(retry.deadline());
+    await retry.expectOneRetry();
+    await expectNoQueueBanner(other);
+    expect(await activeTimers(other)).toEqual([]);
+    expect(await getTaskSessionsWithDuration(other, task.id)).toMatchObject([
+      { id: first.id, endedAt: expect.any(String) },
+    ]);
+  });
+
+  test("обрыв тела ответа 201 повторяет ручную сессию с тем же ключом без дубликата", async ({
+    page,
+  }) => {
+    const task = await createTask(page, { title: "Anki" });
+    await page.goto("/");
+    await expectPickerTasksLoaded(page, task.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+    const path = `/api/tasks/${task.id}/sessions`;
+    const keys: (string | undefined)[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === path)
+        keys.push(request.headers()["idempotency-key"]);
+    });
+    await page.evaluate((path) => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        if (response.status !== 201 || new URL(response.url).pathname !== path) return response;
+        window.fetch = original;
+        const interrupted = new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError("Connection closed"));
+          },
+        });
+        return new Response(interrupted, response);
+      };
+    }, path);
+
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: task.title,
+      start: "09:00",
+      end: "09:30",
+      note: "План",
+    });
+    await expect.poll(() => keys.length, { timeout: SYNC_TIMEOUT_MS }).toBe(2);
+    await expectNoQueueBanner(page);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([
+      { durationSec: 1_800, note: "План" },
+    ]);
+  });
+
+  test("отложенная остановка не скрывает новый запуск с прежним ID сессии", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Anki" });
+    const first = await startTimer(page, task.id);
+    await page.goto("/");
+    const stop = stopTimerButton(runningNow(page), task.title);
+    await expect(stop).toBeVisible();
+    const release = deferred();
+    let attempts = 0;
+    await context.route(`**/api/sessions/${first.id}/stop`, async (route) => {
+      if (++attempts === 1) return retryResponse(route, 503, 2);
+      await release.promise;
+      await route.continue();
+    });
+    await stop.click();
+    try {
+      await expectQueueBanner(page, STATUS_RETRY);
+      await expect(stop).toBeHidden();
+      await stopTaskTimer(page, task.id);
+      const resumed = await startTimer(page, task.id);
+      expect(resumed.id).toBe(first.id);
+      expect(resumed).not.toMatchObject({ runId: first.id });
+
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      const range = `${localTime(ZONE, resumed.startedAt)}–идёт`;
+      await expect(stop).toBeVisible();
+      await expect(sessionBlock(page, task.title, range)).toBeVisible();
+      const details = await context.newPage();
+      await openTaskPage(details, task);
+      await expect(stopTimerButton(details, task.title)).toBeVisible();
+      const date = localDateRu(ZONE, resumed.startedAt);
+      await expect(button(details, `Изменить сессию ${date} ${range}`)).toBeVisible();
+    } finally {
+      release.resolve();
+    }
+    await expectNoQueueBanner(page);
+    expect(attempts).toBe(2);
+    expect(await activeTimers(page)).toMatchObject([{ id: first.id, endedAt: null }]);
+  });
+
+  test("вне показанной недели главная отклоняет пересечение с локальной записью", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Чтение" });
+    await page.goto("/");
+    await expectPickerTasksLoaded(page, task.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+    await context.setOffline(true);
+    const form = dialog(page, "Новая сессия");
+    const date = localIso(ZONE, "09:00", 14).slice(0, 10);
+    async function add(start: string, end: string) {
+      await button(page, "Добавить вручную").click();
+      await selectTaskInSessionDialog(form, task.title);
+      await field(form, "Начало").fill(`${date}T${start}`);
+      await field(form, "Конец").fill(`${date}T${end}`);
+      await button(form, "Сохранить").click();
+    }
+
+    await add("09:00", "09:30");
+    await expect(form).toBeHidden();
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+    await add("09:15", "09:45");
+    await expect(textOf(form, "Пересекается с другой сессией этой задачи")).toBeVisible();
+    await button(form, "Закрыть").click();
+    await context.setOffline(false);
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([
+      { startedAt: new Date(localIso(ZONE, "09:00", 14)).toISOString(), durationSec: 1_800 },
+    ]);
+  });
 });

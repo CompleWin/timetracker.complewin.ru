@@ -88,6 +88,13 @@ export type EditQueueRecord = QueueRecordBase & {
 
 export type QueueRecord = StartQueueRecord | CreateQueueRecord | StopQueueRecord | EditQueueRecord;
 
+export function endsTimer(record: QueueRecord): boolean {
+  return (
+    record.kind === "stop" ||
+    (record.kind === "edit" && record.baseEndedAt === null && record.changes.endedAt !== undefined)
+  );
+}
+
 export type HomeDaySnapshot = {
   day: DayRange;
   isPast: boolean;
