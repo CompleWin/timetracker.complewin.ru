@@ -964,7 +964,6 @@ test.describe("Повторы, потеря ответа и изоляция а�
 
     await loginAs(page, owner);
     await page.goto("/");
-    await expectNoQueueBanner(page);
 
     await expect(textOf(runningNow(page), secretTask.title)).toBeVisible({
       timeout: SYNC_TIMEOUT_MS,
@@ -972,9 +971,10 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await expect(button(runningNow(page), `Написать заметку: ${secretTask.title}`)).toHaveText(
       "Секретная заметка",
     );
-    expect(await activeTimers(page)).toMatchObject([
-      { taskId: secretTask.id, note: "Секретная заметка", endedAt: null },
-    ]);
+    await expect
+      .poll(() => activeTimers(page), { timeout: SYNC_TIMEOUT_MS })
+      .toMatchObject([{ taskId: secretTask.id, note: "Секретная заметка", endedAt: null }]);
+    await expectNoQueueBanner(page);
     expect(await getTaskSessionsWithDuration(page, secretTask.id)).toHaveLength(1);
   });
 

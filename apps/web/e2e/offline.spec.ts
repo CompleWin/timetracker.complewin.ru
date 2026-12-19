@@ -231,6 +231,7 @@ test("1. без сети в панели выбора выключены «Со�
   online = true;
   await context.setOffline(false);
   await expectButtons(taskActions, { enabled: true });
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("11. запуск без сети: перезагрузка главной оставляет адрес / с баннером «Нет соединения…», после setOffline(false) без перезагрузки за 10 секунд баннер исчезает, задача видна в «Сейчас идёт», в меню «Меню» есть «Выйти»", async ({
