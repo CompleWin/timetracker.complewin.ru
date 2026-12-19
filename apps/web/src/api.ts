@@ -80,6 +80,7 @@ const errorResponse = z.object({
       .object({
         fields: z.record(z.string(), z.string()).optional(),
         name: z.string().optional(),
+        sessionId: z.string().optional(),
         overlap: sessionOverlapSchema.optional().catch(undefined),
       })
       .optional(),
@@ -90,6 +91,7 @@ type ErrorBody = {
   code: string | undefined;
   fields: string[];
   propertyName?: string;
+  sessionId?: string;
   overlap?: SessionOverlap;
 };
 
@@ -101,6 +103,7 @@ export class HttpError extends Error {
     readonly propertyName?: string,
     readonly retryAfterMs?: number,
     readonly overlap?: SessionOverlap,
+    readonly sessionId?: string,
   ) {
     super(`Request failed with status ${status}`);
   }
@@ -366,9 +369,17 @@ async function request(
   const response = await send(method, path, body, options);
   rememberServerNow(response.headers.get(SERVER_NOW_HEADER), sentAtMs, Date.now());
   if (!response.ok) {
-    const { code, fields, propertyName, overlap } = await errorBody(response);
+    const { code, fields, propertyName, overlap, sessionId } = await errorBody(response);
     const retryAfterMs = parseRetryAfterMs(response.headers.get(RETRY_AFTER_HEADER));
-    throw new HttpError(response.status, code, fields, propertyName, retryAfterMs, overlap);
+    throw new HttpError(
+      response.status,
+      code,
+      fields,
+      propertyName,
+      retryAfterMs,
+      overlap,
+      sessionId,
+    );
   }
   return response.status === 204 ? null : response.json();
 }
@@ -422,6 +433,7 @@ async function errorBody(response: Response): Promise<ErrorBody> {
     code,
     fields: Object.keys(details?.fields ?? {}),
     propertyName: details?.name,
+    sessionId: details?.sessionId,
     overlap: details?.overlap,
   };
 }

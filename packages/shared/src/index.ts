@@ -97,6 +97,8 @@ export { REPO_URL } from "./repo.ts";
 export { safeReturnTo } from "./return-to.ts";
 export {
   createSessionBody,
+  mergeSessionConflict,
+  sessionIntersection,
   MAX_RUNNING_TIMERS,
   SESSION_NOTE_MAX_LENGTH,
   SESSION_PERIOD_MAX_SEC,

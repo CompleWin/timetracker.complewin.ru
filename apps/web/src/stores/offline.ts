@@ -1,4 +1,10 @@
-import { bindSession, verifySession } from "../api.ts";
+import { bindSession, isApiError, verifySession } from "../api.ts";
+import {
+  dependentIds,
+  resolvedRecord,
+  restoreTask,
+  type Resolution,
+} from "../offline/resolution.ts";
 import { applyLocalEdit } from "../offline/local-edit.ts";
 import {
   MAX_RUNNING_TIMERS,
@@ -56,12 +62,6 @@ type TaskInfo = {
   id: string;
   title: string;
   projectId: string | null;
-};
-
-type EditedFields = {
-  startedAt: string;
-  endedAt: string | null;
-  note: string;
 };
 
 type NoteFlusher = () => Promise<void>;
@@ -589,6 +589,7 @@ export const useOfflineStore = defineStore("offline", () => {
           ) {
             const merged: EditQueueRecord = {
               ...previous,
+              resume: changes.endedAt !== undefined ? false : previous.resume,
               changes: { ...previous.changes, ...changes },
               fieldEditedAt: { ...previous.fieldEditedAt, ...fieldEditedAt },
               idempotencyKey: crypto.randomUUID(),
@@ -622,48 +623,39 @@ export const useOfflineStore = defineStore("offline", () => {
     });
   }
 
-  async function fixFailedRecord(recordId: string, edited: EditedFields): Promise<void> {
+  async function resolveFailedRecord(item: UnsentItemView, action: Resolution): Promise<void> {
     const userId = requireUserId();
-    const nowIso = new Date(serverNowMs()).toISOString();
+    if (item.record.userId !== userId) return;
+    let missing = false;
+    if (action.kind === "restore") {
+      try {
+        await restoreTask(item.taskId);
+      } catch (error) {
+        if (!isApiError(error, "not_found")) throw error;
+        missing = true;
+      }
+    }
     await serializedWrite(async () => {
-      const existing = records.value.find((item) => item.id === recordId);
-      if (existing === undefined) return;
-      const fixed = buildFixedRecord(existing, edited, nowIso);
-      await putQueueRecord(fixed);
-      records.value = records.value.map((item) => (item.id === fixed.id ? fixed : item));
-      if (failed.value.length === 0) unsentOpen.value = false;
-      broadcastQueueChange(userId);
-    });
-    if (isOnline.value && !authPaused.value) await flushQueue();
-  }
-
-  async function retryFailedRecord(recordId: string): Promise<void> {
-    const userId = requireUserId();
-    await serializedWrite(async () => {
-      const existing = records.value.find((item) => item.id === recordId);
-      if (existing === undefined) return;
-      const retried: QueueRecord = { ...existing, status: "pending", failure: undefined };
-      await putQueueRecord(retried);
-      records.value = records.value.map((item) => (item.id === retried.id ? retried : item));
-      broadcastQueueChange(userId);
-    });
-    if (isOnline.value && !authPaused.value) await flushQueue();
-  }
-
-  async function discardFailedRecord(recordId: string): Promise<void> {
-    const userId = requireUserId();
-    await serializedWrite(async () => {
-      const existing = records.value.find((item) => item.id === recordId);
-      if (existing === undefined) return;
-      await changeQueue(userId, (all) => ({
-        result: undefined,
-        remove: collectDependentIds(all, existing),
-      }));
-      const toDelete = collectDependentIds(records.value, existing);
-      const removedSet = new Set(toDelete);
-      records.value = records.value.filter((item) => !removedSet.has(item.id));
-      if (failed.value.length === 0) unsentOpen.value = false;
-      broadcastQueueChange(userId);
+      if (ownerUserId.value !== userId) return;
+      await changeQueue(userId, (all) => {
+        const current = all.find(
+          (record) =>
+            record.id === item.id &&
+            record.status === "failed" &&
+            record.idempotencyKey === item.record.idempotencyKey,
+        );
+        if (!current) return { result: undefined };
+        if (missing)
+          return {
+            result: undefined,
+            put: [{ ...current, failure: { code: "not_found", fields: [] } }],
+          };
+        const remove = dependentIds(all, current);
+        if (action.kind === "discard") return { result: undefined, remove };
+        const updated = resolvedRecord(item, action, new Date(serverNowMs()).toISOString());
+        return { result: undefined, remove, put: [updated] };
+      });
+      await queueUpdated(userId);
     });
   }
 
@@ -800,9 +792,7 @@ export const useOfflineStore = defineStore("offline", () => {
     enqueueStopAll,
     enqueueCreate,
     enqueueEdit,
-    fixFailedRecord,
-    retryFailedRecord,
-    discardFailedRecord,
+    resolveFailedRecord,
     flushQueue,
   };
 });
@@ -819,118 +809,6 @@ function emptySnapshot(user: User): UserSnapshot {
     taskDetails: {},
     updatedAt: Date.now(),
   };
-}
-
-function buildFixedRecord(
-  existing: QueueRecord,
-  edited: EditedFields,
-  nowIso: string,
-): QueueRecord {
-  if (existing.kind === "create") {
-    return {
-      ...existing,
-      startedAt: edited.startedAt,
-      endedAt: edited.endedAt ?? existing.endedAt,
-      note: edited.note,
-      idempotencyKey: crypto.randomUUID(),
-      status: "pending",
-      failure: undefined,
-    };
-  }
-  if (existing.kind === "start") {
-    if (edited.endedAt !== null) {
-      return {
-        id: existing.id,
-        userId: existing.userId,
-        kind: "create",
-        localSessionId: existing.localSessionId,
-        taskId: existing.taskId,
-        taskTitle: existing.taskTitle,
-        projectId: existing.projectId,
-        startedAt: edited.startedAt,
-        endedAt: edited.endedAt,
-        note: edited.note,
-        idempotencyKey: crypto.randomUUID(),
-        createdAt: existing.createdAt,
-        status: "pending",
-      };
-    }
-    return {
-      ...existing,
-      startedAt: edited.startedAt,
-      note: edited.note,
-      noteEditedAt: edited.note !== existing.note ? nowIso : existing.noteEditedAt,
-      idempotencyKey: crypto.randomUUID(),
-      status: "pending",
-      failure: undefined,
-    };
-  }
-  if (existing.kind === "stop") {
-    const changes: EditQueueRecord["changes"] = {
-      ...(edited.startedAt !== existing.startedAt && { startedAt: edited.startedAt }),
-      ...(edited.note !== existing.note && { note: edited.note }),
-      ...(edited.endedAt !== null && { endedAt: edited.endedAt }),
-    };
-    const fieldEditedAt: SessionFieldEditedAt = {
-      ...(changes.startedAt !== undefined && { startedAt: nowIso }),
-      ...(changes.note !== undefined && { note: nowIso }),
-      ...(edited.endedAt !== null && { endedAt: nowIso }),
-    };
-    return {
-      id: existing.id,
-      userId: existing.userId,
-      kind: "edit",
-      sessionId: existing.sessionId,
-      taskId: existing.taskId,
-      taskTitle: existing.taskTitle,
-      projectId: existing.projectId,
-      baseStartedAt: existing.startedAt,
-      baseEndedAt: existing.stoppedAt,
-      baseNote: existing.note,
-      changes,
-      fieldEditedAt,
-      idempotencyKey: crypto.randomUUID(),
-      createdAt: existing.createdAt,
-      status: "pending",
-    };
-  }
-  const changes = { ...existing.changes };
-  const fieldEditedAt = { ...existing.fieldEditedAt };
-  if (edited.startedAt !== (changes.startedAt ?? existing.baseStartedAt)) {
-    changes.startedAt = edited.startedAt;
-    fieldEditedAt.startedAt = nowIso;
-  }
-  if (edited.endedAt !== null && edited.endedAt !== (changes.endedAt ?? existing.baseEndedAt)) {
-    changes.endedAt = edited.endedAt;
-    fieldEditedAt.endedAt = nowIso;
-  }
-  if (edited.note !== (changes.note ?? existing.baseNote)) {
-    changes.note = edited.note;
-    fieldEditedAt.note = nowIso;
-  }
-  return {
-    ...existing,
-    changes,
-    fieldEditedAt,
-    idempotencyKey: crypto.randomUUID(),
-    status: "pending",
-    failure: undefined,
-  };
-}
-
-function collectDependentIds(all: readonly QueueRecord[], root: QueueRecord): string[] {
-  if (root.kind === "start" || root.kind === "create") {
-    const target = root.localSessionId;
-    return all
-      .filter(
-        (item) =>
-          item.id === root.id ||
-          ((item.kind === "start" || item.kind === "create") && item.localSessionId === target) ||
-          ((item.kind === "stop" || item.kind === "edit") && item.sessionId === target),
-      )
-      .map((item) => item.id);
-  }
-  return [root.id];
 }
 
 function backoffMs(attempt: number): number {

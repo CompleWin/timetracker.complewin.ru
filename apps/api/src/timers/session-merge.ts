@@ -31,6 +31,7 @@ export function newEntry(userId: string, taskId: string, startedAt: Date): TimeE
 export async function mergeNeighbours(
   write: SessionWrite,
   row: TimeEntryRow,
+  rowHistoryLength?: number,
 ): Promise<TimeEntryRow> {
   const { db, now, statements } = write;
   const chain = [await previousNeighbour(db, row), row, await nextNeighbour(db, row)].filter(
@@ -42,11 +43,14 @@ export async function mergeNeighbours(
   const note = mergedNote(chain);
   if (note.length > SESSION_NOTE_MAX_LENGTH) return row;
   const restIds = chain.slice(1).map(({ id }) => id);
-  write.mergedSessionIds = restIds;
+  write.mergedSessionIds = [...(write.mergedSessionIds ?? []), ...restIds];
   const noteEditedAt = latestDate(chain.map((entry) => entry.noteEditedAt));
   let offset = 0;
   for (const entry of chain) {
-    const length = await ensureHistory(write, entry);
+    const length =
+      entry === row && rowHistoryLength !== undefined
+        ? rowHistoryLength
+        : await ensureHistory(write, entry);
     if (entry.id !== head.id) {
       statements.push(
         db

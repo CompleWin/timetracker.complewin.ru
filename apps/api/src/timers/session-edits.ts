@@ -1,5 +1,5 @@
 import type { UpdateSessionBody } from "@stt/shared";
-import { and, asc, desc, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, isNull, lt, ne, not, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { timeEntries, timerRuns, users } from "../db/schema.ts";
 import { notFound, overlap, validationError, type FieldErrors } from "../http/errors.ts";
@@ -8,6 +8,7 @@ import { requireActiveTask } from "../tasks/tasks.ts";
 import type { SessionWrite } from "../http/idempotency.ts";
 import { mergeNeighbours, newEntry } from "./session-merge.ts";
 import {
+  ensureCanStart,
   liveEntries,
   ownEntry,
   requireEntry,
@@ -52,7 +53,7 @@ export async function addSession(
 export async function updateSession(
   write: SessionWrite,
   id: string,
-  { note, startedAt, endedAt, fieldEditedAt }: UpdateSessionBody,
+  { note, startedAt, endedAt, fieldEditedAt, replaceSessionIds = [], resume }: UpdateSessionBody,
 ): Promise<TimeEntryRow> {
   const { db, userId, now, statements } = write;
   const current = await requireEntry(db, userId, id);
@@ -71,19 +72,37 @@ export async function updateSession(
   const nextNote =
     note !== undefined && winsLww(current.noteEditedAt, noteStamp) ? note : undefined;
 
-  if (nextStartedAt === undefined && nextEndedAt === undefined && nextNote === undefined) {
+  const resuming =
+    resume && current.endedAt !== null && winsLww(current.endedAtEditedAt, endedAtStamp);
+  if (
+    !resuming &&
+    nextStartedAt === undefined &&
+    nextEndedAt === undefined &&
+    nextNote === undefined
+  ) {
     return current;
   }
 
   const changes: TimeChanges = { startedAt: nextStartedAt, endedAt: nextEndedAt };
   const times: SessionTimes = {
     startedAt: nextStartedAt ?? current.startedAt,
-    endedAt: nextEndedAt ?? current.endedAt,
+    endedAt: resuming ? null : (nextEndedAt ?? current.endedAt),
   };
   ensureValidTimes(times, changes, now);
-  await ensureNoOverlap(db, userId, current.taskId, times, id);
+  const replaced = await prepareReplacements(write, current, times, replaceSessionIds);
+  if (resuming) {
+    await requireActiveTask(db, userId, current.taskId);
+    await ensureCanStart(db, userId, current.taskId, replaced);
+  }
+  await ensureNoOverlap(db, userId, current.taskId, times, id, replaced);
 
   const saved = {
+    ...(resuming && {
+      endedAt: null,
+      endedAtEditedAt: null,
+      runId: crypto.randomUUID(),
+      remindedAt: null,
+    }),
     ...(nextStartedAt !== undefined && {
       startedAt: nextStartedAt,
       startedAtEditedAt: startedAtStamp,
@@ -99,6 +118,33 @@ export async function updateSession(
   };
   const row = { ...current, ...saved };
   statements.push(db.update(timeEntries).set(saved).where(ownEntry(userId, id)));
+  if (resuming && row.runId !== null) {
+    const [last] = await db
+      .select({ seq: timerRuns.seq })
+      .from(timerRuns)
+      .where(eq(timerRuns.entryId, id))
+      .orderBy(desc(timerRuns.seq))
+      .limit(1);
+    const seq = last === undefined ? 0 : last.seq + 1;
+    // The chosen interval supersedes earlier stops, including ones still in transit.
+    statements.push(
+      db
+        .update(timerRuns)
+        .set({ endedAtEditedAt: endedAtStamp, note: "", noteEditedAt: null })
+        .where(eq(timerRuns.entryId, id)),
+      db.insert(timerRuns).values({
+        id: row.runId,
+        userId,
+        taskId: row.taskId,
+        entryId: id,
+        startedAt: row.startedAt,
+        note: row.note,
+        noteEditedAt: row.noteEditedAt,
+        seq,
+      }),
+    );
+    return mergeNeighbours(write, row, seq + 1);
+  }
   const runs = () =>
     db.select({ id: timerRuns.id }).from(timerRuns).where(eq(timerRuns.entryId, id));
   if (nextStartedAt !== undefined) {
@@ -170,13 +216,58 @@ function timeErrors(
   return errors;
 }
 
+function overlappingEntries(
+  userId: string,
+  taskId: string,
+  { startedAt, endedAt }: SessionTimes,
+  exceptId?: string,
+) {
+  return and(
+    eq(timeEntries.userId, userId),
+    eq(timeEntries.taskId, taskId),
+    liveEntries,
+    exceptId === undefined ? undefined : ne(timeEntries.id, exceptId),
+    endedAt === null ? undefined : lt(timeEntries.startedAt, endedAt),
+    or(isNull(timeEntries.endedAt), gt(timeEntries.endedAt, startedAt)),
+  );
+}
+
+async function prepareReplacements(
+  write: SessionWrite,
+  current: TimeEntryRow,
+  times: SessionTimes,
+  ids: string[],
+): Promise<SQL | undefined> {
+  if (!ids.length) return undefined;
+  const { db, now, userId } = write;
+  // Bind the list once so even a long interval stays within D1's parameter limit.
+  const replaced = sql`${timeEntries.id} in (select value from json_each(${JSON.stringify(ids)}))`;
+  const eligible = and(overlappingEntries(userId, current.taskId, times, current.id), replaced);
+  const [matched] = await db.select({ total: count() }).from(timeEntries).where(eligible);
+  if (matched?.total !== ids.length) {
+    throw validationError({
+      replaceSessionIds: "Expected other overlapping sessions of this task",
+    });
+  }
+  write.statements.push(
+    db
+      .update(timeEntries)
+      .set({ deletedAt: now, endedAt: sql`coalesce(${timeEntries.endedAt}, ${stoppedAt(now)})` })
+      .where(eligible),
+  );
+  write.mergedSessionIds = ids;
+  return replaced;
+}
+
 export async function ensureNoOverlap(
   db: Database,
   userId: string,
   taskId: string,
   { startedAt, endedAt }: SessionTimes,
   exceptId?: string,
+  replaced?: SQL,
 ): Promise<void> {
+  const overlaps = overlappingEntries(userId, taskId, { startedAt, endedAt }, exceptId);
   const [blocking] = await db
     .select({
       id: timeEntries.id,
@@ -185,16 +276,7 @@ export async function ensureNoOverlap(
       note: timeEntries.note,
     })
     .from(timeEntries)
-    .where(
-      and(
-        eq(timeEntries.userId, userId),
-        eq(timeEntries.taskId, taskId),
-        liveEntries,
-        exceptId === undefined ? undefined : ne(timeEntries.id, exceptId),
-        endedAt === null ? undefined : lt(timeEntries.startedAt, endedAt),
-        or(isNull(timeEntries.endedAt), gt(timeEntries.endedAt, startedAt)),
-      ),
-    )
+    .where(and(overlaps, replaced && not(replaced)))
     .orderBy(asc(timeEntries.startedAt), asc(timeEntries.id))
     .limit(1);
   if (blocking !== undefined) {

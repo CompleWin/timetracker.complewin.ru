@@ -1,21 +1,20 @@
 import {
-  MAX_RUNNING_TIMERS,
   type Session,
   type SessionPeriodQuery,
   type SessionWithTask,
   type TaskSessionsQuery,
 } from "@stt/shared";
-import { and, asc, count, desc, eq, gte, isNull, lt, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lt, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { tasks, timeEntries, timerRuns } from "../db/schema.ts";
-import { alreadyRunning, notRunning, tooManyRunning, validationError } from "../http/errors.ts";
+import { notRunning, validationError } from "../http/errors.ts";
 import type { SessionWrite } from "../http/idempotency.ts";
 import { enqueueTasks } from "../sync/outbox.ts";
 import { requireActiveTask, requireTask } from "../tasks/tasks.ts";
 import { ensureNoOverlap } from "./session-edits.ts";
 import { newEntry, resumeRecentSession } from "./session-merge.ts";
 import {
-  entryIdWhere,
+  ensureCanStart,
   liveEntries,
   ownEntry,
   requireEntry,
@@ -188,13 +187,4 @@ async function listSessionsWithTask(
 export async function sessionChanged(db: Database, row: TimeEntryRow, now: Date): Promise<Session> {
   await enqueueTasks(db, row.userId, [row.taskId], now);
   return toSession(row, now);
-}
-
-async function ensureCanStart(db: Database, userId: string, taskId: string): Promise<void> {
-  const [running] = await db
-    .select({ count: count(), taskSessionId: entryIdWhere(eq(timeEntries.taskId, taskId)) })
-    .from(timeEntries)
-    .where(and(eq(timeEntries.userId, userId), isNull(timeEntries.endedAt)));
-  if (running?.taskSessionId) throw alreadyRunning(running.taskSessionId);
-  if ((running?.count ?? 0) >= MAX_RUNNING_TIMERS) throw tooManyRunning();
 }

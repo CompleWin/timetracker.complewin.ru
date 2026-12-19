@@ -27,6 +27,7 @@ export type QueueStatus = "pending" | "failed";
 export type QueueFailure = {
   code: string;
   fields: string[];
+  sessionId?: string;
   overlap?: SessionOverlap;
 };
 
@@ -72,6 +73,8 @@ export type StopQueueRecord = QueueRecordBase & {
 export type EditQueueRecord = QueueRecordBase & {
   kind: "edit";
   sessionId: string;
+  replaceSessionIds?: string[];
+  resume?: boolean;
   baseStartedAt: string;
   baseEndedAt: string | null;
   baseNote: string;

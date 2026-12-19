@@ -6,7 +6,7 @@ import {
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
-import type { QueueFailure, QueueRecord } from "./types.ts";
+import type { EditQueueRecord, QueueFailure, QueueRecord } from "./types.ts";
 
 export type UnsentItemView = {
   id: string;
@@ -18,7 +18,6 @@ export type UnsentItemView = {
   note: string;
   reasonKey: MessageKey;
   overlap: QueueFailure["overlap"];
-  canFix: boolean;
   record: QueueRecord;
 };
 
@@ -32,6 +31,26 @@ export function failedRecords(records: readonly QueueRecord[]): QueueRecord[] {
   return records
     .filter((record) => record.status === "failed")
     .sort((left, right) => left.createdAt - right.createdAt);
+}
+
+function projectEdit(
+  record: EditQueueRecord,
+  existing: Session | undefined,
+  nowMs: number,
+): Session {
+  const startedAt = record.changes.startedAt ?? existing?.startedAt ?? record.baseStartedAt;
+  const endedAt = record.resume
+    ? null
+    : (record.changes.endedAt ?? (existing ? existing.endedAt : record.baseEndedAt));
+  return {
+    id: record.sessionId,
+    taskId: record.taskId,
+    startedAt,
+    endedAt,
+    durationSec: elapsedSec(startedAt, endedAt === null ? nowMs : Date.parse(endedAt)),
+    note: record.changes.note ?? existing?.note ?? record.baseNote,
+    runId: record.resume ? null : (existing?.runId ?? null),
+  };
 }
 
 export function projectActiveSessions(
@@ -59,19 +78,16 @@ export function projectActiveSessions(
     } else if (record.kind === "stop") {
       map.delete(record.sessionId);
     } else if (record.kind === "edit") {
+      for (const id of record.replaceSessionIds ?? []) map.delete(id);
       const existing = map.get(record.sessionId);
-      if (existing === undefined) continue;
-      if (record.changes.endedAt !== undefined) {
-        map.delete(record.sessionId);
-      } else {
-        const startedAt = record.changes.startedAt ?? existing.startedAt;
+      if (!existing && !record.resume) continue;
+      const edited = projectEdit(record, existing, nowMs);
+      if (edited.endedAt !== null) map.delete(record.sessionId);
+      else
         map.set(record.sessionId, {
-          ...existing,
-          startedAt,
-          durationSec: elapsedSec(startedAt, nowMs),
-          note: record.changes.note ?? existing.note,
+          ...edited,
+          task: existing?.task ?? taskSummary(record, tasksById),
         });
-      }
     }
   }
   return [...map.values()].sort(compareSessionsAsc);
@@ -123,32 +139,13 @@ export function projectPeriodSessions(
         durationSec: elapsedSec(existing.startedAt, Date.parse(endedAt)),
       });
     } else if (record.kind === "edit") {
+      for (const id of record.replaceSessionIds ?? []) map.delete(id);
       const existing = map.get(record.sessionId);
-      if (existing === undefined) {
-        const startedAt = record.changes.startedAt ?? record.baseStartedAt;
-        const endedAt = record.changes.endedAt ?? record.baseEndedAt;
-        if (!inRange(startedAt, fromMs, toMs)) continue;
-        map.set(record.sessionId, {
-          id: record.sessionId,
-          taskId: record.taskId,
-          startedAt,
-          endedAt,
-          durationSec: elapsedSec(startedAt, endedAt === null ? nowMs : Date.parse(endedAt)),
-          note: record.changes.note ?? record.baseNote,
-          runId: null,
-          task: taskSummary(record, tasksById),
-        });
-      } else {
-        const startedAt = record.changes.startedAt ?? existing.startedAt;
-        const endedAt = record.changes.endedAt ?? existing.endedAt;
-        map.set(record.sessionId, {
-          ...existing,
-          startedAt,
-          endedAt,
-          durationSec: elapsedSec(startedAt, endedAt === null ? nowMs : Date.parse(endedAt)),
-          note: record.changes.note ?? existing.note,
-        });
-      }
+      const edited = projectEdit(record, existing, nowMs);
+      map.set(record.sessionId, {
+        ...edited,
+        task: existing?.task ?? taskSummary(record, tasksById),
+      });
     }
   }
   return [...map.values()]
@@ -197,17 +194,8 @@ export function projectTaskSessions(
         durationSec: elapsedSec(existing.startedAt, Date.parse(endedAt)),
       });
     } else if (record.kind === "edit") {
-      const existing = map.get(record.sessionId);
-      if (existing === undefined) continue;
-      const startedAt = record.changes.startedAt ?? existing.startedAt;
-      const endedAt = record.changes.endedAt ?? existing.endedAt;
-      map.set(record.sessionId, {
-        ...existing,
-        startedAt,
-        endedAt,
-        durationSec: elapsedSec(startedAt, endedAt === null ? nowMs : Date.parse(endedAt)),
-        note: record.changes.note ?? existing.note,
-      });
+      for (const id of record.replaceSessionIds ?? []) map.delete(id);
+      map.set(record.sessionId, projectEdit(record, map.get(record.sessionId), nowMs));
     }
   }
   return [...map.values()].sort(compareSessionsDesc);
@@ -220,24 +208,18 @@ export function projectTask(
   nowMs: number,
 ): Task {
   const projected = projectTaskSessions(serverSessions, records, serverTask.id, nowMs);
-  const serverById = new Map(serverSessions.map((session) => [session.id, session]));
-  let deltaSec = 0;
-  for (const session of projected) {
-    const server = serverById.get(session.id);
-    if (server === undefined) {
-      deltaSec += session.durationSec;
-    } else {
-      deltaSec += session.durationSec - server.durationSec;
-    }
-  }
+  const total = (sessions: readonly Session[]) =>
+    sessions.reduce((sum, item) => sum + item.durationSec, 0);
+  const deltaSec = total(projected) - total(serverSessions);
   const running = projected.find((session) => session.endedAt === null);
-  const latestStart = projected[0]?.startedAt ?? serverTask.lastStartedAt;
+  const latestStart = projected[0]?.startedAt ?? null;
   const lastStartedAt =
-    serverTask.lastStartedAt === null
-      ? latestStart
-      : latestStart === null
+    serverTask.lastStartedAt &&
+    !serverSessions.some((s) => s.startedAt === serverTask.lastStartedAt)
+      ? latestStart === null
         ? serverTask.lastStartedAt
-        : maxIso(serverTask.lastStartedAt, latestStart);
+        : maxIso(serverTask.lastStartedAt, latestStart)
+      : latestStart;
   return {
     ...serverTask,
     totalSec: Math.max(0, serverTask.totalSec + deltaSec),
@@ -278,9 +260,8 @@ export function toUnsentView(
     taskId: record.taskId,
     taskTitle,
     project,
-    reasonKey: unsentErrorKey(record.failure),
+    reasonKey: unsentErrorKey(record),
     overlap: record.failure?.overlap,
-    canFix: true,
     record,
   };
   if (record.kind === "start") {
@@ -310,24 +291,23 @@ export function toUnsentView(
   return {
     ...common,
     startedAt: record.changes.startedAt ?? record.baseStartedAt,
-    endedAt: record.changes.endedAt ?? record.baseEndedAt,
+    endedAt: record.resume ? null : (record.changes.endedAt ?? record.baseEndedAt),
     note: record.changes.note ?? record.baseNote,
   };
 }
 
-export function unsentErrorKey(failure: QueueFailure | undefined): MessageKey {
+function unsentErrorKey(record: QueueRecord): MessageKey {
+  const { failure } = record;
   if (failure === undefined) return "unsent.error.failed";
   if (failure.code === "overlap") return "sessions.error.overlap";
   if (failure.code === "task_archived") return "unsent.error.taskArchived";
-  if (failure.code === "not_found") return "unsent.error.notFound";
+  if (failure.code === "not_found")
+    return record.kind === "start" || record.kind === "create"
+      ? "unsent.error.taskDeleted"
+      : "unsent.error.notFound";
   if (failure.code === "too_many_running") return "unsent.error.tooManyRunning";
   if (failure.code === "already_running") return "unsent.error.alreadyRunning";
-  if (failure.code === "validation_error") {
-    if (failure.fields.includes("startedAt") || failure.fields.includes("endedAt")) {
-      return "sessions.error.future";
-    }
-    return "unsent.error.validation";
-  }
+  if (failure.code === "validation_error") return "unsent.error.validation";
   return "unsent.error.failed";
 }
 

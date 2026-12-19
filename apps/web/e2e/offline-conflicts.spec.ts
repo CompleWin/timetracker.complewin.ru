@@ -5,13 +5,24 @@ import {
   localDateRu,
   localInput,
   localIso,
+  shortDateRu,
 } from "./helpers/afternoon.ts";
-import { archiveTask, createProject, createTask, setTimeZone } from "./helpers/api.ts";
+import {
+  archiveProject,
+  archiveTask,
+  createProject,
+  createTask,
+  getTask,
+  listProjects,
+  setTimeZone,
+  startTimer,
+} from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { expectNoHorizontalScroll, PHONE_VIEWPORT } from "./helpers/layout.ts";
 import {
   addManualSessionOnHome,
   deleteTaskById,
+  editSessionById,
   expectNoQueueBanner,
   expectPickerTasksLoaded,
   expectQueueBanner,
@@ -21,10 +32,9 @@ import {
   queueBanner,
   STATUS_FAILED,
   STATUS_OFFLINE_SAVED,
+  stopTaskTimer,
   SYNC_TIMEOUT_MS,
-  unarchiveTask,
   unsentDialog,
-  unsentItem,
 } from "./helpers/offline-queue.ts";
 import { openPicker, pickerTrigger, startFromPicker } from "./helpers/picker.ts";
 import { boxOf, expectBox, expectPx, widthOf } from "./helpers/picker-size.ts";
@@ -35,7 +45,7 @@ import {
 } from "./helpers/service-worker.ts";
 import { openTaskPage } from "./helpers/task-page.ts";
 import { sessionBlock } from "./helpers/timeline.ts";
-import { button, dialog, field, heading, island, textOf } from "./helpers/ui.ts";
+import { button, chooseRadio, dialog, field, heading, island, textOf } from "./helpers/ui.ts";
 
 const ZONE = afternoonZone();
 const CYRILLIC = /[А-Яа-яЁё]/;
@@ -43,10 +53,7 @@ const ENGLISH_TRIGGER = "What are you doing? Pick a task and the timer starts ri
 const LOCAL_INTERVAL = "09:00–09:30";
 const LOGGED_INTERVAL = "09:15–09:45";
 const LOGGED_NOTE = "Повторение карточек";
-const OVERLAP_REASON = "Сессии Anki пересекаются на 15 минут (09:15–09:30).";
-const OVERLAP_HINT = "Исправь время сессии на устройстве.";
-const REMOVE_NEW_SESSION = "С устройства удалятся эта сессия и все ее правки.";
-const KEEP_LOGGED_SESSION = "В журнале останется сессия Anki с 09:15 до 09:45.";
+const OVERLAP_REASON = "Пересечение 15 мин · 09:15–09:30";
 
 const test = base.extend<{ secondDevice: Page }>({
   secondDevice: async ({ browser }, use) => {
@@ -54,6 +61,86 @@ const test = base.extend<{ secondDevice: Page }>({
     await use(await context.newPage());
     await context.close();
   },
+});
+
+test("14. объединение с идущей сессией в журнале сохраняет ее запуск и заметки", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const anki = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, anki.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+  await context.setOffline(true);
+  await addManualSessionOnHome(page, ZONE, {
+    taskTitle: anki.title,
+    start: "09:00",
+    end: "09:30",
+    note: "План Anki",
+  });
+  const running = await startTimer(secondDevice, anki.id);
+  await editSessionById(secondDevice, running.id, {
+    startedAt: utcIso("09:15"),
+    note: LOGGED_NOTE,
+  });
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+  await expect(textOf(modal, "Пересечение с 09:15")).toBeVisible();
+  await expect(textOf(modal, "09:00–идет")).toBeVisible();
+  await expect(textOf(modal, "09:15–идет")).toBeVisible();
+  await expect(textOf(modal, "На устройстве")).toBeVisible();
+  await expect(textOf(modal, "В журнале")).toBeVisible();
+  await button(modal, "Сохранить 09:00–идет").click();
+  await expectNoQueueBanner(page);
+  expect(await getTaskSessionsWithDuration(secondDevice, anki.id)).toMatchObject([
+    {
+      id: running.id,
+      startedAt: utcIso("09:00"),
+      endedAt: null,
+      note: LOGGED_NOTE + "\nПлан Anki",
+    },
+  ]);
+});
+
+test("15. при втором запуске повтор доступен только с сетью, новый отказ обновляет сравнение", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, task.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+  await context.setOffline(true);
+  await startFromPicker(page, task.title);
+  const running = await startTimer(secondDevice, task.id);
+  await editSessionById(secondDevice, running.id, {
+    startedAt: utcIso("09:15"),
+    note: LOGGED_NOTE,
+  });
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+  await expect(textOf(modal, "У этой задачи уже идет таймер")).toBeVisible();
+  await expect(modal.getByRole("radio", { name: "Повторить отправку" })).toBeChecked();
+  await context.setOffline(true);
+  await expect(button(modal, "Повторить отправку")).toBeDisabled();
+  await chooseRadio(modal, "Не сохранять эту сессию");
+  await expect(button(modal, "Не сохранять")).toBeEnabled();
+  await chooseRadio(modal, "Повторить отправку");
+  await stopTaskTimer(secondDevice, task.id);
+  await context.setOffline(false);
+  await button(modal, "Повторить отправку").click();
+  const updated = await openUnsentDialog(page);
+  await expect(updated.getByRole("radio", { name: "Объединить в одну" })).toBeChecked();
+  await expect(updated).toContainText(LOGGED_NOTE);
+  await updated.getByRole("button", { name: /^Сохранить 09:15–идет$/ }).click();
+  await expectNoQueueBanner(page);
+  expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toMatchObject([
+    { id: running.id, startedAt: utcIso("09:15"), endedAt: null, note: LOGGED_NOTE },
+  ]);
 });
 
 test.use({ timezoneId: ZONE.timezoneId });
@@ -73,25 +160,31 @@ async function loginBothDevices(
 }
 
 async function expectOverlapComparison(modal: Locator, localNote: string): Promise<void> {
-  const localLabel = await boxOf(textOf(modal, "На устройстве"));
-  const loggedLabel = await boxOf(textOf(modal, "В журнале"));
-  expect(localLabel.x).toBeLessThan(loggedLabel.x);
-  expect(Math.abs(localLabel.y - loggedLabel.y)).toBeLessThanOrEqual(1);
-
-  const localInterval = await boxOf(textOf(modal, LOCAL_INTERVAL));
-  const loggedInterval = await boxOf(textOf(modal, LOGGED_INTERVAL));
-  expect(localInterval.y).toBeGreaterThan(localLabel.y);
-  expect(loggedInterval.y).toBeGreaterThan(loggedLabel.y);
-  expect(localInterval.x).toBeLessThan(loggedInterval.x);
-  expect((await boxOf(textOf(modal, localNote))).x).toBeLessThan(
-    (await boxOf(textOf(modal, LOGGED_NOTE))).x,
-  );
-
   await expect(textOf(modal, OVERLAP_REASON)).toBeVisible();
-  await expect(textOf(modal, OVERLAP_HINT)).toBeVisible();
+  const local = await boxOf(textOf(modal, "На устройстве"));
+  const logged = await boxOf(textOf(modal, "В журнале"));
+  expect(local.y).toBeLessThan(logged.y);
+  await expect(textOf(modal, "15 мин")).toBeVisible();
+  await expect(modal.getByRole("radio")).toHaveCount(3);
+  await expect(modal.getByRole("radio", { name: "Объединить в одну", exact: true })).toBeChecked();
+  for (const label of ["Как на устройстве", "Как в журнале"]) {
+    await expect(modal.getByRole("radio", { name: label, exact: true })).not.toBeChecked();
+  }
+  for (const value of [
+    LOCAL_INTERVAL,
+    LOGGED_INTERVAL,
+    "09:00–09:45",
+    localNote,
+    LOGGED_NOTE,
+    "Обе заметки сохранятся",
+  ]) {
+    await expect(textOf(modal, value)).toBeVisible();
+  }
+  await expect(button(modal, "Удалить")).toHaveCount(0);
+  await expect(button(modal, "Сохранить 09:00–09:45")).toBeEnabled();
 }
 
-test("14. сравнение пересечения и подтверждение отмены сохраняются без сети, исправленная сессия и запись из журнала дают 40 мин", async ({
+test("14. сравнение доступно без сети, ручная правка в том же диалоге дает две сессии общей длительностью 40 мин", async ({
   page,
   context,
   secondDevice,
@@ -142,20 +235,13 @@ test("14. сравнение пересечения и подтверждени�
   await expect(textOf(summary, "2 сессии")).toBeVisible();
 
   const modal = await openUnsentDialog(page);
-  await expectPx(() => widthOf(modal), 720);
+  await expectPx(() => widthOf(modal), 540);
   await expect(textOf(modal, anki.title)).toBeVisible();
   await expect(textOf(modal, study.name)).toBeVisible();
   await expect(textOf(modal, todayDate)).toBeVisible();
   await expectOverlapComparison(modal, localNote);
   await expectNoHorizontalScroll(page);
-  const fixAction = await boxOf(button(modal, "Исправить"));
-  const retryAction = await boxOf(button(modal, "Повторить"));
-  const discardAction = await boxOf(button(modal, "Отменить изменение"));
-  expect(fixAction.x).toBeLessThan(retryAction.x);
-  expect(retryAction.x).toBeLessThan(discardAction.x);
-  expect(Math.abs(fixAction.y - retryAction.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(retryAction.y - discardAction.y)).toBeLessThanOrEqual(1);
-
+  await expect(button(modal, "Задать вручную")).toBeVisible();
   await context.setOffline(true);
   await page.close();
   const reopened = await context.newPage();
@@ -166,39 +252,25 @@ test("14. сравнение пересечения и подтверждени�
   const reopenedModal = unsentDialog(reopened);
   await expectOverlapComparison(reopenedModal, localNote);
 
-  await button(reopenedModal, "Отменить изменение").click();
-  const confirm = dialog(reopened, "Отменить изменение?");
-  await expectPx(() => widthOf(confirm), 520);
-  await expect(textOf(confirm, anki.title)).toBeVisible();
-  await expect(textOf(confirm, study.name)).toBeVisible();
-  await expect(textOf(confirm, todayDate)).toBeVisible();
-  await expect(textOf(confirm, LOCAL_INTERVAL)).toBeVisible();
-  await expect(textOf(confirm, localNote)).toBeVisible();
-  await expect(textOf(confirm, REMOVE_NEW_SESSION)).toBeVisible();
-  await expect(textOf(confirm, KEEP_LOGGED_SESSION)).toBeVisible();
-  await expectNoHorizontalScroll(reopened);
-  const cancel = await boxOf(button(confirm, "Отмена"));
-  const discard = await boxOf(button(confirm, "Отменить изменение"));
-  expect(cancel.x).toBeLessThan(discard.x);
-  expect(Math.abs(cancel.y - discard.y)).toBeLessThanOrEqual(1);
-  await button(confirm, "Отмена").click();
-  await expect(confirm).toBeHidden();
+  await button(reopenedModal, "Задать вручную").click();
+  await expect(reopened.getByRole("dialog")).toHaveCount(1);
+  await expect(field(reopenedModal, "Начало")).toHaveValue("09:00");
+  await expect(field(reopenedModal, "Конец")).toHaveValue("09:30");
+  await expect(field(reopenedModal, "Заметка")).toHaveValue(localNote);
+  await expect(button(reopenedModal, "Сохранить 09:00–09:30")).toBeDisabled();
+  await button(reopenedModal, "Отмена").click();
   await expectOverlapComparison(reopenedModal, localNote);
-
   await context.setOffline(false);
   await expectQueueBanner(reopened, STATUS_FAILED);
-  await button(reopenedModal, "Исправить").click();
-  const editForm = dialog(reopened, "Сессия");
-  await expect(editForm).toBeVisible();
-  await expect(button(editForm, "Удалить")).toHaveCount(0);
-  await expect(field(editForm, "Начало")).toHaveValue(localInput(ZONE, "09:00"));
-  await expect(field(editForm, "Конец")).toHaveValue(localInput(ZONE, "09:30"));
-  await expect(field(editForm, "Заметка")).toHaveValue(localNote);
-
-  await field(editForm, "Конец").fill(localInput(ZONE, "09:10"));
-  await field(editForm, "Заметка").fill("Исправлено");
-  await button(editForm, "Сохранить").click();
-  await expect(editForm).toBeHidden();
+  await button(reopenedModal, "Задать вручную").click();
+  await field(reopenedModal, "Конец").fill("08:50");
+  await expect(textOf(reopenedModal, "Конец должен быть позже начала")).toBeVisible();
+  await field(reopenedModal, "Конец").fill("09:10");
+  await field(reopenedModal, "Заметка").fill("Исправлено");
+  await expect(textOf(reopenedModal, "Без пересечений")).toBeVisible();
+  await expect(textOf(reopenedModal, "09:15")).toBeVisible();
+  await button(reopenedModal, "Сохранить 09:00–09:10").click();
+  await expect(reopenedModal).toBeHidden();
 
   await expectNoQueueBanner(reopened);
   await expect(sessionBlock(reopened, anki.title, "09:00–09:10")).toBeVisible();
@@ -234,51 +306,63 @@ test("14. сравнение пересечения и подтверждени�
   await expect(textOf(reopened, LOGGED_NOTE)).toBeVisible();
 });
 
-test("15. карточка архивной задачи показывает локальную сессию, причину и подсказку, после возврата и повтора сессия появляется один раз", async ({
-  page,
-  context,
-  secondDevice,
-}) => {
-  await loginBothDevices(page, secondDevice);
-  const run = await createTask(page, { title: "Бег" });
-  const localNote = "Пробежка в парке";
-  await page.goto("/");
-  await expect(pickerTrigger(page)).toBeVisible();
-  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+for (const archivedProject of [false, true]) {
+  test(`15. одна кнопка возвращает задачу ${archivedProject ? "с архивным проектом" : "из архива"} и сохраняет сессию один раз`, async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const sport = await createProject(page, { name: "Спорт", color: "green" });
+    const run = await createTask(page, { title: "Бег", projectId: sport.id });
+    const localNote = "Пробежка в парке";
+    await page.goto("/");
+    await expect(pickerTrigger(page)).toBeVisible();
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
-  await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
-    taskTitle: run.title,
-    start: "08:00",
-    end: "08:40",
-    note: localNote,
+    await context.setOffline(true);
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: run.title,
+      start: "08:00",
+      end: "08:40",
+      note: localNote,
+    });
+
+    if (archivedProject) await archiveProject(secondDevice, sport.id);
+    else await archiveTask(secondDevice, run.id);
+
+    await context.setOffline(false);
+    const modal = await openUnsentDialog(page);
+    await expect(textOf(modal, run.title)).toBeVisible();
+    await expect(textOf(modal, "08:00–08:40")).toBeVisible();
+    await expect(textOf(modal, localNote)).toBeVisible();
+    await expect(textOf(modal, "В архиве")).toBeVisible();
+    await expect(textOf(modal, "Сессия 08:00–08:40 сохранится")).toBeVisible();
+    await expect(textOf(modal, "Задача останется в архиве")).toBeVisible();
+    await expect(modal.getByRole("radio")).toHaveCount(2);
+    await expect(modal.getByRole("radio", { name: "Вернуть задачу из архива" })).toBeChecked();
+    await expect(button(modal, "Задать вручную")).toHaveCount(0);
+    await context.setOffline(true);
+    await expect(button(modal, "Вернуть и сохранить")).toBeDisabled();
+    await context.setOffline(false);
+    await button(modal, "Вернуть и сохранить").click();
+    await expectNoQueueBanner(page);
+    expect(await getTask(page, run.id)).toMatchObject({ archived: false });
+    expect(await listProjects(page)).toContainEqual(
+      expect.objectContaining({ id: sport.id, archived: false }),
+    );
+    const sessions = await getTaskSessionsWithDuration(page, run.id);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      startedAt: utcIso("08:00"),
+      endedAt: utcIso("08:40"),
+      durationSec: 2_400,
+      note: localNote,
+    });
   });
+}
 
-  await archiveTask(secondDevice, run.id);
-
-  await context.setOffline(false);
-  const modal = await openUnsentDialog(page);
-  await expect(textOf(modal, run.title)).toBeVisible();
-  await expect(textOf(modal, "08:00–08:40")).toBeVisible();
-  await expect(textOf(modal, localNote)).toBeVisible();
-  await expect(textOf(modal, "Задача Бег в архиве.")).toBeVisible();
-  await expect(textOf(modal, "Верни задачу из архива и повтори отправку.")).toBeVisible();
-
-  await unarchiveTask(secondDevice, run.id);
-  await button(modal, "Повторить").click();
-
-  await expectNoQueueBanner(page);
-  const sessions = await getTaskSessionsWithDuration(page, run.id);
-  expect(sessions).toHaveLength(1);
-  expect(sessions[0]).toMatchObject({
-    startedAt: utcIso("08:00"),
-    endedAt: utcIso("08:40"),
-    durationSec: 2_400,
-    note: localNote,
-  });
-});
-
-test("15. повторный отказ обновляет причину и не восстанавливает удалённую задачу, «Отмена» и «Закрыть» сохраняют запись, подтверждение убирает только её вместе с зависимыми правками", async ({
+test("15. переключение шагов, повторный отказ и отказ от сохранения без сети не затрагивают другие записи", async ({
   page,
   context,
   secondDevice,
@@ -322,81 +406,42 @@ test("15. повторный отказ обновляет причину и н�
   await expectQueueBanner(page, STATUS_FAILED);
 
   const modal = await openUnsentDialog(page);
-  const ankiItem = unsentItem(modal, anki.title);
-  const runItem = unsentItem(modal, run.title);
-  await expect(ankiItem).toBeVisible();
-  await expect(runItem).toBeVisible();
-  await expect(ankiItem).toContainText("Запись Anki");
-  const archivedReason = "Задача Anki в архиве.";
-  await expect(textOf(ankiItem, archivedReason)).toBeVisible();
-
+  await expect(textOf(modal, "1 из 2")).toBeVisible();
+  await expect(textOf(modal, "Запись Anki")).toBeVisible();
+  await expect(textOf(modal, "Запись Бег")).toHaveCount(0);
+  await expect(button(modal, "Предыдущее изменение")).toBeDisabled();
+  await button(modal, "Следующее изменение").click();
+  await expect(textOf(modal, "2 из 2")).toBeVisible();
+  await expect(textOf(modal, "Запись Бег")).toBeVisible();
+  await expect(button(modal, "Следующее изменение")).toBeDisabled();
+  await chooseRadio(modal, "Не сохранять эту сессию");
+  await button(modal, "Предыдущее изменение").click();
   await deleteTaskById(secondDevice, anki.id);
-  const [retryResponse] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/tasks/${anki.id}/sessions`,
-      { timeout: SYNC_TIMEOUT_MS },
-    ),
-    button(ankiItem, "Повторить").click(),
-  ]);
-  expect(retryResponse.status()).toBe(404);
-  await expect(textOf(ankiItem, archivedReason)).toHaveCount(0);
-  await expect(ankiItem).toContainText(anki.title);
-  await expect(ankiItem).toContainText(LOCAL_INTERVAL);
-  await expect(ankiItem).toContainText("Запись Anki");
+  await button(modal, "Вернуть и сохранить").click();
+  await expect(textOf(modal, "Задача удалена")).toBeVisible();
+  await expect(textOf(modal, "Запись Anki")).toBeVisible();
+  await expect(modal.getByRole("radio")).toHaveCount(0);
+  await expect(button(modal, "Вернуть и сохранить")).toHaveCount(0);
   expect((await page.request.get(`/api/tasks/${anki.id}`)).status()).toBe(404);
-
-  await button(ankiItem, "Отменить изменение").click();
-  const confirmClose = dialog(page, "Отменить изменение?");
-  await expect(confirmClose).toBeVisible();
-  await button(confirmClose, "Закрыть").click();
-  await expect(confirmClose).toBeHidden();
-  await expect(ankiItem).toBeVisible();
-
-  await button(ankiItem, "Отменить изменение").click();
-  const confirm = dialog(page, "Отменить изменение?");
-  await expect(confirm).toBeVisible();
-  await expect(textOf(confirm, anki.title)).toBeVisible();
-  await expect(textOf(confirm, "Запись Anki")).toBeVisible();
-  await expect(textOf(confirm, "Запись Бег")).toHaveCount(0);
-  await button(confirm, "Отмена").click();
-  await expect(confirm).toBeHidden();
-  await expect(ankiItem).toBeVisible();
-
+  await button(modal, "Закрыть").click();
   await page.reload();
-  await expectQueueBanner(page, STATUS_FAILED);
-
-  const reloadedModal = await openUnsentDialog(page);
-  const reloadedAnki = unsentItem(reloadedModal, anki.title);
-  const reloadedRun = unsentItem(reloadedModal, run.title);
-  await expect(reloadedAnki).toBeVisible();
-  await expect(reloadedAnki).toContainText("Запись Anki");
-  await expect(reloadedRun).toBeVisible();
-
-  await button(reloadedAnki, "Отменить изменение").click();
-  const confirmRemove = dialog(page, "Отменить изменение?");
-  await expect(confirmRemove).toBeVisible();
-  await button(confirmRemove, "Отменить изменение").click();
-  await expect(confirmRemove).toBeHidden();
-
-  await expect(reloadedAnki).toHaveCount(0);
-  await expect(reloadedRun).toBeVisible();
-  await expect(reloadedRun).toContainText("Запись Бег");
-  await button(reloadedModal, "Закрыть").click();
-  await expect(reloadedModal).toBeHidden();
-  await expectQueueBanner(page, STATUS_FAILED);
-  expect(await getTaskSessionsWithDuration(page, run.id)).toMatchObject([
+  await expect(sessionBlock(page, run.title, "08:00–08:30")).toBeVisible();
+  const reopened = await openUnsentDialog(page);
+  await expect(textOf(reopened, "Запись Anki")).toBeVisible();
+  await button(reopened, "Не сохранять").click();
+  await expect(textOf(reopened, "Запись Anki")).toHaveCount(0);
+  await expect(textOf(reopened, "Запись Бег")).toBeVisible();
+  await expect(reopened.getByRole("radio", { name: "Вернуть задачу из архива" })).toBeChecked();
+  await context.setOffline(true);
+  await chooseRadio(reopened, "Не сохранять эту сессию");
+  await button(reopened, "Не сохранять").click();
+  await expect(reopened).toBeHidden();
+  await context.setOffline(false);
+  await expectNoQueueBanner(page);
+  expect(await getTask(secondDevice, run.id)).toMatchObject({ archived: true });
+  expect(await getTaskSessionsWithDuration(secondDevice, run.id)).toMatchObject([
     { id: loggedRun.id, note: "Бег утром" },
   ]);
-
-  const finalModal = await openUnsentDialog(page);
-  await expect(textOf(finalModal, "Запись Anki")).toHaveCount(0);
-  await button(finalModal, "Отменить изменение").click();
-  const confirmLast = dialog(page, "Отменить изменение?");
-  await button(confirmLast, "Отменить изменение").click();
-  await expect(confirmLast).toBeHidden();
-  await expectNoQueueBanner(page);
 });
 
 test("14, 15. для отклоненного офлайн-таймера в «Неотправленных изменениях» видно «идет»", async ({
@@ -420,7 +465,7 @@ test("14, 15. для отклоненного офлайн-таймера в «�
   await expect(modal).toContainText("идет");
 });
 
-test("14, 15. при ширине 390 px сравнение в двух колонках, оба диалога по 358 px и кнопки доступны без горизонтальной прокрутки", async ({
+test("14, 15. при ширине 390 px нижний лист и ручная правка доступны без горизонтальной прокрутки", async ({
   page,
   context,
   secondDevice,
@@ -459,39 +504,29 @@ test("14, 15. при ширине 390 px сравнение в двух коло
   await viewOffline.click();
 
   const modal = unsentDialog(page);
-  await expectBox(modal, { x: 16, width: 358 });
+  await expectBox(modal, { x: 0, width: 390 });
   await expectOverlapComparison(modal, localNote);
   const note = await boxOf(textOf(modal, localNote));
   const modalBox = await boxOf(modal);
   expect(note.x + note.width).toBeLessThanOrEqual(modalBox.x + modalBox.width);
   expect(note.height).toBeGreaterThan((await boxOf(textOf(modal, "На устройстве"))).height);
-  const fixAction = await boxOf(button(modal, "Исправить"));
-  const retryAction = await boxOf(button(modal, "Повторить"));
-  const discardAction = await boxOf(button(modal, "Отменить изменение"));
+  await expect(textOf(modal, shortDateRu(ZONE))).toBeVisible();
+  const fixAction = await boxOf(button(modal, "Задать время вручную"));
+  const save = await boxOf(button(modal, "Сохранить 09:00–09:45"));
   expect(fixAction.height).toBeGreaterThanOrEqual(44);
-  expect(retryAction.height).toBeGreaterThanOrEqual(44);
-  expect(discardAction.height).toBeGreaterThanOrEqual(44);
-  expect(fixAction.x).toBeLessThan(retryAction.x);
-  expect(Math.abs(fixAction.y - retryAction.y)).toBeLessThanOrEqual(1);
-  expect(discardAction.y).toBeGreaterThan(fixAction.y);
+  expect(save.height).toBeGreaterThanOrEqual(48);
+  expect(save.y).toBeLessThan(fixAction.y);
+  expect(modalBox.y + modalBox.height).toBeCloseTo(PHONE_VIEWPORT.height, 0);
+  await button(modal, "Задать время вручную").click();
+  await field(modal, "Конец").fill("09:10");
+  await expect(textOf(modal, "Ок")).toBeVisible();
+  await expect(textOf(modal, "10 мин")).toBeVisible();
+  await expect(textOf(modal, "09:15")).toBeVisible();
+  await expect(button(modal, "Отмена")).toHaveCount(0);
+  await expect(button(modal, "Сохранить 09:00–09:10")).toBeEnabled();
   await expectNoHorizontalScroll(page);
-
-  await button(modal, "Отменить изменение").click();
-  const confirm = dialog(page, "Отменить изменение?");
-  await expectBox(confirm, { x: 16, width: 358 });
-  await expect(textOf(confirm, localNote)).toBeVisible();
-  await expect(textOf(confirm, REMOVE_NEW_SESSION)).toBeVisible();
-  await expect(textOf(confirm, KEEP_LOGGED_SESSION)).toBeVisible();
-  const discard = await boxOf(button(confirm, "Отменить изменение"));
-  const cancel = await boxOf(button(confirm, "Отмена"));
-  expect(discard.height).toBeGreaterThanOrEqual(44);
-  expect(cancel.height).toBeGreaterThanOrEqual(44);
-  expect(discard.y).toBeLessThan(cancel.y);
-  expect(discard.x).toBe(cancel.x);
-  expect(discard.width).toBe(cancel.width);
-  await expectNoHorizontalScroll(page);
-  await button(confirm, "Отмена").click();
-  await expect(confirm).toBeHidden();
+  await button(modal, "Назад").click();
+  await expectOverlapComparison(modal, localNote);
 });
 
 test("14, 15. при locale en плашка и диалог неотправленных изменений без кириллицы, действия доступны", async ({
@@ -539,9 +574,112 @@ test("14, 15. при locale en плашка и диалог неотправле
   await expectNoHorizontalScroll(page);
 
   await page.setViewportSize(PHONE_VIEWPORT);
-  await expectBox(modal, { x: 16, width: 358 });
+  await expectBox(modal, { x: 0, width: 390 });
   await expect(modal).toContainText("Anki");
   await expect(modal).not.toContainText(CYRILLIC);
   await expect(button(modal, "Close")).toBeVisible();
   await expectNoHorizontalScroll(page);
+});
+
+for (const [choice, action, expectedStart, expectedEnd, note] of [
+  ["Объединить в одну", "Сохранить", "09:00", "09:45", LOGGED_NOTE + "\nПлан Anki"],
+  ["Как на устройстве", "Оставить", "09:00", "09:30", "План Anki"],
+  ["Как в журнале", "Оставить", "09:15", "09:45", LOGGED_NOTE],
+] as const) {
+  test(
+    "14. выбор без сети переживает перезагрузку и сохраняет одну запись в журнале (" + choice + ")",
+    async ({ page, context, secondDevice }) => {
+      test.setTimeout(SERVICE_WORKER_TEST_TIMEOUT_MS);
+      await loginBothDevices(page, secondDevice);
+      const task = await createTask(page, { title: "Anki" });
+      await page.goto("/");
+      await reloadOnceServiceWorkerIsActive(page);
+      await expectPickerTasksLoaded(page, task.title);
+      await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+      await context.setOffline(true);
+      await addManualSessionOnHome(page, ZONE, {
+        taskTitle: task.title,
+        start: "09:00",
+        end: "09:30",
+        note: "План Anki",
+      });
+      const logged = await addLocalSession(secondDevice, ZONE, task.id, {
+        start: "09:15",
+        end: "09:45",
+        note: LOGGED_NOTE,
+      });
+      await context.setOffline(false);
+      await expect(sessionBlock(page, task.title, LOGGED_INTERVAL)).toBeVisible();
+      const modal = await openUnsentDialog(page);
+      await context.setOffline(true);
+      await chooseRadio(modal, choice);
+      const range = expectedStart + "–" + expectedEnd;
+      await button(modal, action + " " + range).click();
+      await expect(modal).toBeHidden();
+      await page.reload();
+      await expect(sessionBlock(page, task.title, range)).toBeVisible();
+      await expect(button(page, "Посмотреть")).toHaveCount(0);
+      expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toMatchObject([
+        { id: logged.id, note: LOGGED_NOTE },
+      ]);
+      await context.setOffline(false);
+      await expectNoQueueBanner(page);
+      await expect
+        .poll(() => getTaskSessionsWithDuration(secondDevice, task.id))
+        .toMatchObject([
+          {
+            id: logged.id,
+            startedAt: utcIso(expectedStart),
+            endedAt: utcIso(expectedEnd),
+            note,
+          },
+        ]);
+    },
+  );
+}
+
+test("14. правка существующей сессии заменяет конфликт через PATCH и сохраняет ID цели", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  const initial = await addLocalSession(page, ZONE, task.id, {
+    start: "09:00",
+    end: "09:10",
+    note: "План Anki",
+  });
+  await page.goto("/");
+  const block = sessionBlock(page, task.title, "09:00–09:10");
+  await expect(block).toBeVisible();
+  await expect(pickerTrigger(page)).toBeVisible();
+  await expect(textOf(island(page, "Сводка за сегодня"), "1 сессия")).toBeVisible();
+  await context.setOffline(true);
+  await block.click();
+  const form = dialog(page, "Сессия");
+  await field(form, "Конец").fill(localInput(ZONE, "09:30"));
+  await button(form, "Сохранить").click();
+  await expect(form).toBeHidden();
+  const conflict = await addLocalSession(secondDevice, ZONE, task.id, {
+    start: "09:15",
+    end: "09:45",
+    note: LOGGED_NOTE,
+  });
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+  const sent = page.waitForRequest(
+    (r) => r.method() === "PATCH" && r.url().endsWith("/api/sessions/" + initial.id),
+  );
+  await button(modal, "Сохранить 09:00–09:45").click();
+  expect((await sent).postDataJSON()).toMatchObject({ replaceSessionIds: [conflict.id] });
+  await expectNoQueueBanner(page);
+  expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toMatchObject([
+    {
+      id: initial.id,
+      startedAt: utcIso("09:00"),
+      endedAt: utcIso("09:45"),
+      note: LOGGED_NOTE + "\nПлан Anki",
+    },
+  ]);
 });

@@ -65,8 +65,6 @@ const props = withDefaults(
     range?: SessionRange;
     linkToTask?: boolean;
     knownSessions?: Session[];
-    allowDelete?: boolean;
-    onFixSave?: (edited: EditedSession) => Promise<void>;
   }>(),
   {
     session: undefined,
@@ -76,8 +74,6 @@ const props = withDefaults(
     range: undefined,
     linkToTask: false,
     knownSessions: () => [],
-    allowDelete: true,
-    onFixSave: undefined,
   },
 );
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -220,11 +216,6 @@ async function save(): Promise<void> {
   errors.value = {};
   saving.value = true;
   try {
-    if (props.onFixSave !== undefined) {
-      await props.onFixSave(edited);
-      emit("saved");
-      return;
-    }
     const localErrors = validateOffline(edited);
     if (localErrors !== null) {
       errors.value = localErrors;
@@ -446,7 +437,7 @@ function message(key: MessageKey | undefined): string | undefined {
     </form>
     <template #actions>
       <AppButton
-        v-if="session && allowDelete && !isLocalId(session.id)"
+        v-if="session && !isLocalId(session.id)"
         variant="ghost-danger"
         class="md:mr-auto"
         :disabled="!isOnline"

@@ -34,7 +34,6 @@ import {
   STATUS_SENDING,
   stopTaskTimer,
   SYNC_TIMEOUT_MS,
-  unsentItem,
   waitRealMs,
 } from "./helpers/offline-queue.ts";
 import {
@@ -52,6 +51,7 @@ import {
 import { returnToTab, sessionBlock, timeline } from "./helpers/timeline.ts";
 import {
   button,
+  chooseRadio,
   dialog,
   field,
   heading,
@@ -381,10 +381,10 @@ test.describe("Разрешение конфликтов с двух устро�
     ).toBeVisible();
 
     const modal = await openUnsentDialog(page);
-    const item = unsentItem(modal, anki.title);
-    await expect(item).toBeVisible();
-    await button(item, "Отменить изменение").click();
-    await button(dialog(page, "Отменить изменение?"), "Отменить изменение").click();
+    await expect(textOf(modal, anki.title)).toBeVisible();
+    await chooseRadio(modal, "Как в журнале");
+    await button(modal, "Оставить 09:30–09:45").click();
+    await expect(modal).toBeHidden();
     await expectNoQueueBanner(page);
     expect(await getTaskSessionsWithDuration(secondDevice, anki.id)).toMatchObject([
       { id: running.id, startedAt: utcIso("10:00"), endedAt: stopped?.endedAt },

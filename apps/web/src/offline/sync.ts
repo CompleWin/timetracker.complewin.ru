@@ -186,7 +186,12 @@ async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
       case "edit":
         change = await api.updateSession(
           record.sessionId,
-          { ...record.changes, fieldEditedAt: record.fieldEditedAt },
+          {
+            ...record.changes,
+            fieldEditedAt: record.fieldEditedAt,
+            replaceSessionIds: record.replaceSessionIds,
+            resume: record.resume,
+          },
           options,
         );
         break;
@@ -214,6 +219,27 @@ async function confirmRecord(record: QueueRecord, change: SessionChange): Promis
     const put: QueueRecord[] = [];
     for (const item of records) {
       if (item.id === record.id || (item.kind !== "stop" && item.kind !== "edit")) continue;
+      if (
+        record.kind === "stop" &&
+        item.kind === "edit" &&
+        item.status === "failed" &&
+        item.sessionId === record.sessionId &&
+        item.changes.endedAt === undefined
+      ) {
+        // A rejected start-time edit must not reopen an independently stopped run.
+        put.push({ ...item, baseEndedAt: session.endedAt, resume: false, sessionId: session.id });
+        continue;
+      }
+      if (
+        record.kind === "edit" &&
+        record.resume &&
+        item.kind === "stop" &&
+        item.sessionId === record.sessionId &&
+        item.runId === null
+      ) {
+        put.push({ ...item, sessionId: session.id, runId: session.runId });
+        continue;
+      }
       if (!aliases.has(item.sessionId)) continue;
       if (item.kind === "stop") {
         put.push({ ...item, sessionId: session.id, runId: item.runId ?? session.runId });
@@ -298,7 +324,8 @@ function classifyError(error: unknown): DeliveryStep {
     failure: {
       code: error.code ?? "failed",
       fields: error.fields,
-      ...(error.code === "overlap" && error.overlap !== undefined && { overlap: error.overlap }),
+      ...(error.code === "overlap" &&
+        error.overlap !== undefined && { overlap: error.overlap, sessionId: error.sessionId }),
     },
   };
 }

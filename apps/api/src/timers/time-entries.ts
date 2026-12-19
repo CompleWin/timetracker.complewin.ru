@@ -1,8 +1,8 @@
-import { elapsedSec, type Session } from "@stt/shared";
-import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { elapsedSec, MAX_RUNNING_TIMERS, type Session } from "@stt/shared";
+import { and, count, eq, inArray, isNull, not, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { tasks, timeEntries, timerRuns, users } from "../db/schema.ts";
-import { notFound } from "../http/errors.ts";
+import { alreadyRunning, notFound, tooManyRunning } from "../http/errors.ts";
 
 export type TimeEntryRow = typeof timeEntries.$inferSelect;
 
@@ -15,6 +15,22 @@ export type TaskTimer = {
 export const IDLE_TIMER: TaskTimer = { totalSec: 0, runningSessionId: null, lastStartedAt: null };
 
 export const liveEntries = isNull(timeEntries.deletedAt);
+
+export async function ensureCanStart(
+  db: Database,
+  userId: string,
+  taskId: string,
+  replaced?: SQL,
+): Promise<void> {
+  const [running] = await db
+    .select({ count: count(), taskSessionId: entryIdWhere(eq(timeEntries.taskId, taskId)) })
+    .from(timeEntries)
+    .where(
+      and(eq(timeEntries.userId, userId), isNull(timeEntries.endedAt), replaced && not(replaced)),
+    );
+  if (running?.taskSessionId) throw alreadyRunning(running.taskSessionId);
+  if ((running?.count ?? 0) >= MAX_RUNNING_TIMERS) throw tooManyRunning();
+}
 
 export function toSession(row: TimeEntryRow, now: Date): Session {
   return {

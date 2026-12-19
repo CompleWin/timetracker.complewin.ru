@@ -8,7 +8,7 @@ import {
   startTimerButton,
   taskSearch,
 } from "./picker.ts";
-import { button, dialog, field, group, textOf } from "./ui.ts";
+import { button, dialog, field, group } from "./ui.ts";
 
 export type SessionWithDuration = Session & {
   durationSec: number;
@@ -106,15 +106,6 @@ export async function editSessionById(
   return session;
 }
 
-export async function unarchiveTask(page: Page, taskId: string): Promise<Task> {
-  const { task } = await sendApi<{ task: Task }>(
-    page,
-    { method: "PATCH", path: `/api/tasks/${taskId}`, body: { archived: false } },
-    200,
-  );
-  return task;
-}
-
 export async function deleteTaskById(page: Page, taskId: string): Promise<void> {
   await sendApi<null>(page, { method: "DELETE", path: `/api/tasks/${taskId}` }, 204);
 }
@@ -194,15 +185,6 @@ export async function openUnsentDialog(page: Page): Promise<Locator> {
   const modal = unsentDialog(page);
   await expect(modal).toBeVisible();
   return modal;
-}
-
-export function unsentItem(modal: Locator, taskTitle: string): Locator {
-  const page = modal.page();
-  return modal
-    .getByRole("list")
-    .getByRole("listitem")
-    .filter({ has: textOf(page, taskTitle) })
-    .filter({ has: button(page, "Отменить изменение") });
 }
 
 async function sendApi<Body>(

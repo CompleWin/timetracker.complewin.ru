@@ -33,6 +33,34 @@ export const sessionOverlapSchema = z.object({
 
 export type SessionOverlap = z.infer<typeof sessionOverlapSchema>;
 
+type Interval = SessionOverlap["attempted"];
+type ConflictSession = SessionOverlap["conflictingSession"];
+
+function endMs({ endedAt }: Interval): number {
+  return endedAt === null ? Infinity : Date.parse(endedAt);
+}
+
+export function sessionIntersection(a: Interval, b: Interval): Interval | null {
+  const startedAt = Date.parse(a.startedAt) >= Date.parse(b.startedAt) ? a.startedAt : b.startedAt;
+  const endedAt = endMs(a) <= endMs(b) ? a.endedAt : b.endedAt;
+  if (endedAt !== null && Date.parse(startedAt) >= Date.parse(endedAt)) return null;
+  return { startedAt, endedAt };
+}
+
+export function mergeSessionConflict(
+  device: ConflictSession,
+  journal: ConflictSession,
+): ConflictSession {
+  return {
+    startedAt:
+      Date.parse(device.startedAt) < Date.parse(journal.startedAt)
+        ? device.startedAt
+        : journal.startedAt,
+    endedAt: endMs(device) > endMs(journal) ? device.endedAt : journal.endedAt,
+    note: [...new Set([journal.note, device.note])].filter(Boolean).join("\n"),
+  };
+}
+
 export const sessionWithTaskSchema = sessionSchema.extend({
   task: z.object({
     id: z.string(),
@@ -92,10 +120,19 @@ export const updateSessionBody = z
     startedAt: isoDateTime.optional(),
     endedAt: isoDateTime.optional(),
     fieldEditedAt: sessionFieldEditedAtSchema.optional(),
+    replaceSessionIds: z
+      .array(z.uuid())
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
+    resume: z.boolean().optional(),
+  })
+  .refine(({ resume, endedAt }) => !resume || endedAt === undefined, {
+    path: ["endedAt"],
+    message: "Cannot end and resume a session together",
   })
   .refine(
-    ({ note, startedAt, endedAt }) =>
-      note !== undefined || startedAt !== undefined || endedAt !== undefined,
+    ({ note, startedAt, endedAt, resume }) =>
+      note !== undefined || startedAt !== undefined || endedAt !== undefined || resume === true,
     { message: "At least one field must be provided" },
   );
 
