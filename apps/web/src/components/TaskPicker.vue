@@ -32,6 +32,7 @@ import PickerBranch from "./PickerBranch.vue";
 import PickerTaskMenu, { type TaskMenuAction, type TaskMenuAnchor } from "./PickerTaskMenu.vue";
 import PickerTaskRow from "./PickerTaskRow.vue";
 import AppKbd from "./ui/AppKbd.vue";
+import { isOnline } from "../connection.ts";
 import AppMenu, { type MenuItem } from "./ui/AppMenu.vue";
 import AppSectionLabel from "./ui/AppSectionLabel.vue";
 
@@ -102,7 +103,9 @@ const recent = computed(() =>
   recentTasks(props.tasks, session.user?.recentTasksLimit ?? DEFAULT_RECENT_TASKS_LIMIT),
 );
 const found = computed(() => foundTasks(props.tasks, props.projects, search.value));
-const showCreate = computed(() => !props.selectionOnly && canCreate(search.value, found.value));
+const showCreate = computed(
+  () => !props.selectionOnly && isOnline.value && canCreate(search.value, found.value),
+);
 const target = computed(() => createTarget(props.projects, search.value));
 const runningByTask = computed(() => (props.selectionOnly ? undefined : props.running));
 
@@ -174,7 +177,12 @@ function chooseLabel(task: Task): string {
   });
 }
 
+watch(isOnline, (online) => {
+  if (!online) taskMenu.value = null;
+});
+
 function createFromSearch(): void {
+  if (!isOnline.value) return;
   const title = search.value.taskText;
   if (title === "") return;
   const current = target.value;
@@ -227,14 +235,14 @@ function onPanelKeydown(event: KeyboardEvent): void {
 }
 
 function openTaskMenu(task: Task, event: MouseEvent, trigger: EventTarget | null): void {
-  if (props.selectionOnly || !(trigger instanceof HTMLElement)) return;
+  if (props.selectionOnly || !isOnline.value || !(trigger instanceof HTMLElement)) return;
   event.preventDefault();
   const anchor = { x: event.clientX, y: event.clientY };
   taskMenu.value = { taskId: task.id, anchor, trigger };
 }
 
 function onTaskKeydown(task: Task, event: KeyboardEvent): void {
-  if (props.selectionOnly) return;
+  if (props.selectionOnly || !isOnline.value) return;
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
   const trigger = event.currentTarget;
   if (!(trigger instanceof HTMLElement)) return;
@@ -303,6 +311,7 @@ function selectTaskAction(action: TaskMenuAction): void {
         :items="createItems"
         size="xl"
         tone="outlined"
+        :disabled="!isOnline"
       />
     </div>
 
@@ -463,7 +472,7 @@ function selectTaskAction(action: TaskMenuAction): void {
           </div>
         </template>
         <button
-          v-if="!selectionOnly && canAddFromNotion"
+          v-if="!selectionOnly && canAddFromNotion && isOnline"
           type="button"
           class="mt-1 flex min-h-[46px] w-full cursor-pointer items-center gap-2 rounded-field px-3 text-left text-body text-primary transition-colors duration-150 hover:bg-primary-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           @click="emit('addFromNotion')"

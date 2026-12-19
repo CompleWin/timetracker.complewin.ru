@@ -1,5 +1,9 @@
-import { elapsedSec, type Session, type SessionWithTask } from "@stt/shared";
-import { HttpError } from "./api.ts";
+import { elapsedSec, type Session, type SessionWithTask, type Task } from "@stt/shared";
+import * as api from "./api.ts";
+import { isOnline } from "./connection.ts";
+import { isLocalId, StorageWriteError } from "./offline/types.ts";
+import { serverNowMs } from "./server-clock.ts";
+import { useOfflineStore } from "./stores/offline.ts";
 
 const CONFLICT_STATUS = 409;
 
@@ -15,7 +19,64 @@ export async function changeTimer(change: () => Promise<unknown>): Promise<void>
   try {
     await change();
   } catch (error) {
-    if (!(error instanceof HttpError && error.status === CONFLICT_STATUS)) throw error;
+    if (!(error instanceof api.HttpError && error.status === CONFLICT_STATUS)) throw error;
+  }
+}
+
+export async function startTaskTimer(task: Task, activeCount: number): Promise<void> {
+  const offline = useOfflineStore();
+  const startedAt = new Date(serverNowMs()).toISOString();
+  await persistTimerAction(async () => {
+    if (!isOnline.value) {
+      await offline.enqueueStart(task, startedAt, activeCount);
+      return;
+    }
+    const idempotencyKey = crypto.randomUUID();
+    try {
+      await changeTimer(() => api.startTimer(task.id, undefined, { idempotencyKey }));
+    } catch (error) {
+      await offline.enqueueStart(task, startedAt, activeCount, {
+        idempotencyKey,
+        retryAt: api.retryAt(error),
+      });
+    }
+  });
+}
+
+export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
+  const offline = useOfflineStore();
+  const stoppedAt = new Date(serverNowMs()).toISOString();
+  await persistTimerAction(async () => {
+    if (!isOnline.value || sessions.some((session) => isLocalId(session.id))) {
+      await offline.enqueueStopAll(sessions, stoppedAt);
+      return;
+    }
+    await Promise.all(
+      sessions.map(async (session) => {
+        await offline.flushNoteFor(session.id);
+        const idempotencyKey = crypto.randomUUID();
+        try {
+          await changeTimer(() =>
+            api.stopSession(session.id, undefined, { idempotencyKey, runId: session.runId }),
+          );
+        } catch (error) {
+          await offline.enqueueStopAll([session], stoppedAt, {
+            idempotencyKey,
+            retryAt: api.retryAt(error),
+          });
+        }
+      }),
+    );
+  });
+}
+
+async function persistTimerAction(action: () => Promise<void>): Promise<void> {
+  const offline = useOfflineStore();
+  try {
+    await action();
+  } catch (error) {
+    if (!(error instanceof StorageWriteError)) throw error;
+    offline.reportStorageError();
   }
 }
 

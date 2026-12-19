@@ -63,16 +63,16 @@ async function setThreshold(session: TestSession, reminderThresholdMin: number):
   requireStatus(response, 200, "PATCH /api/me");
 }
 
-function stopButton(sessionId: string, buttons = RUSSIAN_BUTTONS): InlineButton {
-  return callbackButton(buttons.stop, `stop:${sessionId}`);
+function stopButton(runId: string | null, buttons = RUSSIAN_BUTTONS): InlineButton {
+  return callbackButton(buttons.stop, `stop:${runId}`);
 }
 
 function snoozeButton(sessionId: string, buttons = RUSSIAN_BUTTONS): InlineButton {
   return callbackButton(buttons.snooze, `snooze:${sessionId}`);
 }
 
-function reminderKeyboard(sessionId: string, buttons = RUSSIAN_BUTTONS): InlineButton[][] {
-  return [[stopButton(sessionId, buttons)], [snoozeButton(sessionId, buttons)]];
+function reminderKeyboard(session: TestTimerSession, buttons = RUSSIAN_BUTTONS): InlineButton[][] {
+  return [[stopButton(session.runId, buttons)], [snoozeButton(session.id, buttons)]];
 }
 
 function russianReminder(clock: string): string {
@@ -93,7 +93,7 @@ describe("когда приходит напоминание", () => {
       {
         chatId: String(sender.telegramId),
         text: russianReminder("3:00:00"),
-        keyboard: reminderKeyboard(anki.id),
+        keyboard: reminderKeyboard(anki),
       },
     ]);
   });
@@ -105,7 +105,7 @@ describe("когда приходит напоминание", () => {
     expect(await remindersAt(181)).toEqual([]);
     expect(await remindersAt(359)).toEqual([]);
     expect(await remindersAt(360)).toMatchObject([
-      { text: russianReminder("6:00:00"), keyboard: reminderKeyboard(anki.id) },
+      { text: russianReminder("6:00:00"), keyboard: reminderKeyboard(anki) },
     ]);
   });
 
@@ -137,7 +137,7 @@ describe("когда приходит напоминание", () => {
     expect(first).toHaveLength(5);
     expect(second).toHaveLength(2);
     expect([...first, ...second].map((reminder) => reminder.keyboard)).toEqual(
-      expect.arrayContaining(running.map((session) => reminderKeyboard(session.id))),
+      expect.arrayContaining(running.map((session) => reminderKeyboard(session))),
     );
   });
 
@@ -157,7 +157,7 @@ describe("ошибки отправки напоминания", () => {
     expect(await remindersAt(180)).toHaveLength(1);
     bot.recover("sendMessage");
 
-    expect(await remindersAt(181)).toMatchObject([{ keyboard: reminderKeyboard(anki.id) }]);
+    expect(await remindersAt(181)).toMatchObject([{ keyboard: reminderKeyboard(anki) }]);
   });
 
   it("22. ответ 403: botCanMessage = false, повтора нет", async () => {
@@ -186,14 +186,14 @@ describe("кнопки напоминания", () => {
       { chatId: reminder.chatId, messageId: reminder.messageId, buttons: [] },
     ]);
     expect(await remindersAt(379)).toEqual([]);
-    expect(await remindersAt(380)).toMatchObject([{ keyboard: reminderKeyboard(anki.id) }]);
+    expect(await remindersAt(380)).toMatchObject([{ keyboard: reminderKeyboard(anki) }]);
   });
 
   it("20. «⏹ Остановить» из напоминания останавливает таймер, как в критерии 6", async () => {
     const { session, sender, anki } = await botUserWithAnki();
     const reminder = only(await remindersAt(180));
 
-    const press = await pressButton(sender, reminder, `stop:${anki.id}`, atMinute(180));
+    const press = await pressButton(sender, reminder, `stop:${anki.runId}`, atMinute(180));
 
     expect(press.response.status).toBe(200);
     expect(await getTimerSession(session, anki.id)).toMatchObject({
@@ -214,7 +214,7 @@ describe("кнопки напоминания", () => {
 
     expect(reminder).toMatchObject({
       text: '⏰ "Anki" has been running for 3:00:00. Stop it?',
-      keyboard: reminderKeyboard(anki.id, ENGLISH_BUTTONS),
+      keyboard: reminderKeyboard(anki, ENGLISH_BUTTONS),
     });
 
     const press = await pressButton(sender, reminder, `snooze:${anki.id}`, atMinute(200));

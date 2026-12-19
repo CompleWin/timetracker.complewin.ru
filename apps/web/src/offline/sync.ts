@@ -1,0 +1,310 @@
+import type { SessionChange } from "@stt/shared";
+import * as api from "../api.ts";
+import { changeQueue } from "./db.ts";
+import { pendingRecords } from "./projection.ts";
+import { isLocalId, type EditQueueRecord, type QueueFailure, type QueueRecord } from "./types.ts";
+import { applyLocalEdit } from "./local-edit.ts";
+
+export type SyncOutcome = {
+  changed: boolean;
+  unauthorized: boolean;
+  temporaryError: boolean;
+  retryAfterMs?: number;
+  deferredByLock: boolean;
+};
+
+const LOCK_PREFIX = "stt-offline-sync:";
+const CHANNEL_NAME = "stt-offline-sync";
+
+type QueueChangeSource = "local" | "server" | "account";
+
+type SyncChannelMessage = {
+  type: "changed";
+  userId: string;
+  source: QueueChangeSource;
+};
+
+let channel: BroadcastChannel | null = null;
+
+function syncChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  channel ??= new BroadcastChannel(CHANNEL_NAME);
+  return channel;
+}
+
+export function broadcastQueueChange(userId: string, source: QueueChangeSource = "local"): void {
+  try {
+    syncChannel()?.postMessage({ type: "changed", userId, source } satisfies SyncChannelMessage);
+  } catch {
+    return;
+  }
+}
+
+export function listenQueueChanges(
+  listener: (userId: string, source: QueueChangeSource) => void,
+): () => void {
+  const ch = syncChannel();
+  if (ch === null) return () => undefined;
+  const handler = (event: MessageEvent<unknown>): void => {
+    const data = event.data as Partial<SyncChannelMessage> | null;
+    if (data?.type === "changed" && typeof data.userId === "string") {
+      listener(
+        data.userId,
+        data.source === "server" || data.source === "account" ? data.source : "local",
+      );
+    }
+  };
+  ch.addEventListener("message", handler);
+  return () => ch.removeEventListener("message", handler);
+}
+
+export async function runQueueSync(
+  userId: string,
+  onProgress: () => Promise<void>,
+  isOwner: () => boolean,
+  retryDelayMs: number,
+): Promise<SyncOutcome> {
+  const run = () => syncUserQueue(userId, onProgress, isOwner, retryDelayMs);
+  if (typeof navigator !== "undefined" && navigator.locks !== undefined) {
+    let lockedResult: SyncOutcome | undefined;
+    await navigator.locks.request(
+      `${LOCK_PREFIX}${userId}`,
+      { ifAvailable: true },
+      async (lock) => {
+        if (lock === null) {
+          lockedResult = {
+            changed: false,
+            unauthorized: false,
+            temporaryError: false,
+            deferredByLock: true,
+          };
+          return;
+        }
+        lockedResult = await run();
+      },
+    );
+    if (lockedResult !== undefined) return lockedResult;
+  }
+  return run();
+}
+
+async function syncUserQueue(
+  userId: string,
+  onProgress: () => Promise<void>,
+  isOwner: () => boolean,
+  retryDelayMs: number,
+): Promise<SyncOutcome> {
+  const blockedTargets = new Set<string>();
+  let changed = false;
+  let nextRetry = Infinity;
+
+  while (isOwner()) {
+    const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
+      const next = pendingRecords(records).find(
+        (item) =>
+          !blockedTargets.has(targetOf(item)) &&
+          (item.kind === "start" || item.kind === "create" || !isLocalId(item.sessionId)),
+      );
+      if (next === undefined || next.attempted) return { result: next };
+      const claimed = { ...next, attempted: true };
+      return { result: claimed, put: [claimed] };
+    });
+    if (record === undefined || !isOwner()) break;
+    const target = targetOf(record);
+    if (record.retryAt !== undefined && record.retryAt > Date.now()) {
+      blockedTargets.add(target);
+      nextRetry = Math.min(nextRetry, record.retryAt);
+      continue;
+    }
+    const step = await deliverRecord(record);
+    if (step.kind === "unauthorized") {
+      return {
+        changed,
+        unauthorized: true,
+        temporaryError: false,
+        deferredByLock: false,
+      };
+    }
+    if (step.kind === "temporary") {
+      const retryAt = Date.now() + (step.retryAfterMs ?? retryDelayMs);
+      await changeQueue(userId, (records) => {
+        const current = records.find(
+          (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+        );
+        return { result: undefined, put: current ? [{ ...current, retryAt }] : [] };
+      });
+      blockedTargets.add(target);
+      nextRetry = Math.min(nextRetry, retryAt);
+      if (!navigator.onLine) break;
+      continue;
+    }
+    if (step.kind === "failed") {
+      await rejectRecord(record, step.failure);
+    }
+    changed = true;
+    await onProgress();
+    broadcastQueueChange(userId, "server");
+  }
+
+  return {
+    changed,
+    unauthorized: false,
+    temporaryError: Number.isFinite(nextRetry),
+    retryAfterMs: Number.isFinite(nextRetry) ? Math.max(0, nextRetry - Date.now()) : undefined,
+    deferredByLock: false,
+  };
+}
+
+type DeliveryStep =
+  | { kind: "done" }
+  | { kind: "unauthorized" }
+  | { kind: "temporary"; retryAfterMs?: number }
+  | { kind: "failed"; failure: QueueFailure };
+
+async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
+  const options = { idempotencyKey: record.idempotencyKey, userId: record.userId };
+  try {
+    let change: SessionChange;
+    switch (record.kind) {
+      case "start":
+        change = await api.startTimer(record.taskId, { startedAt: record.startedAt }, options);
+        break;
+      case "create":
+        change = await api.createSession(
+          record.taskId,
+          { startedAt: record.startedAt, endedAt: record.endedAt, note: record.note },
+          options,
+        );
+        break;
+      case "stop":
+        change = await api.stopSession(
+          record.sessionId,
+          { stoppedAt: record.stoppedAt, ...(record.runId !== null && { runId: record.runId }) },
+          options,
+        );
+        break;
+      case "edit":
+        change = await api.updateSession(
+          record.sessionId,
+          { ...record.changes, fieldEditedAt: record.fieldEditedAt },
+          options,
+        );
+        break;
+    }
+    await confirmRecord(record, change);
+    return { kind: "done" };
+  } catch (error) {
+    return classifyError(error);
+  }
+}
+
+async function confirmRecord(record: QueueRecord, change: SessionChange): Promise<void> {
+  const { session, mergedSessionIds = [] } = change;
+  const localId =
+    record.kind === "start" || record.kind === "create" ? record.localSessionId : undefined;
+  const aliases = new Set(mergedSessionIds);
+  if (localId) aliases.add(localId);
+  await changeQueue(record.userId, (records) => {
+    if (
+      !records.some(
+        (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+      )
+    )
+      return { result: undefined };
+    const put: QueueRecord[] = [];
+    for (const item of records) {
+      if (item.id === record.id || (item.kind !== "stop" && item.kind !== "edit")) continue;
+      if (!aliases.has(item.sessionId)) continue;
+      if (item.kind === "stop") {
+        put.push({ ...item, sessionId: session.id, runId: item.runId ?? session.runId });
+      } else {
+        put.push({ ...item, sessionId: session.id });
+      }
+    }
+    if (
+      record.kind === "start" &&
+      (record.note !== "" || record.noteEditedAt !== null) &&
+      !put.some((item) => item.kind === "edit" && item.changes.note !== undefined)
+    ) {
+      const note: EditQueueRecord = {
+        id: crypto.randomUUID(),
+        userId: record.userId,
+        kind: "edit",
+        sessionId: session.id,
+        taskId: record.taskId,
+        taskTitle: record.taskTitle,
+        projectId: record.projectId,
+        baseStartedAt: session.startedAt,
+        baseEndedAt: session.endedAt,
+        baseNote: session.note,
+        changes: { note: record.note },
+        fieldEditedAt: { note: record.noteEditedAt ?? record.startedAt },
+        idempotencyKey: `${record.idempotencyKey}:note`,
+        createdAt: record.createdAt,
+        status: "pending",
+      };
+      put.push(note);
+    }
+    return {
+      result: undefined,
+      remove: [record.id],
+      put,
+      links: [...aliases].map((id) => ({ id, session })),
+      confirmation: { record, change },
+    };
+  });
+}
+
+async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise<void> {
+  await changeQueue(record.userId, (records) => {
+    if (
+      !records.some(
+        (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+      )
+    )
+      return { result: undefined };
+    const remove: string[] = [];
+    let rejected = record;
+    if (record.kind === "start" || record.kind === "create") {
+      let local = record;
+      for (const item of records) {
+        if (
+          (item.kind === "edit" || item.kind === "stop") &&
+          item.sessionId === record.localSessionId
+        ) {
+          local =
+            item.kind === "edit"
+              ? applyLocalEdit(local, item.changes, item.fieldEditedAt)
+              : applyLocalEdit(local, { endedAt: item.stoppedAt }, {});
+          remove.push(item.id);
+        }
+      }
+      rejected = local;
+    }
+    const failed: QueueRecord = { ...rejected, status: "failed", attempted: false, failure };
+    return { result: undefined, put: [failed], remove };
+  });
+}
+
+function classifyError(error: unknown): DeliveryStep {
+  if (error instanceof api.NetworkError) return { kind: "temporary" };
+  if (!(error instanceof api.HttpError)) return { kind: "temporary" };
+  if (error.status === 401) return { kind: "unauthorized" };
+  if (error.status === 429 || error.status >= 500) {
+    return { kind: "temporary", retryAfterMs: error.retryAfterMs };
+  }
+  return {
+    kind: "failed",
+    failure: {
+      code: error.code ?? "failed",
+      fields: error.fields,
+      ...(error.code === "overlap" && error.overlap !== undefined && { overlap: error.overlap }),
+    },
+  };
+}
+
+function targetOf(record: QueueRecord): string {
+  return record.kind === "start" || record.kind === "create"
+    ? record.localSessionId
+    : record.sessionId;
+}

@@ -13,15 +13,16 @@ type MenuPosition = { top: number; right: number };
 
 const MENU_OFFSET_PX = 8;
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     label: string;
     items: MenuItem[];
     icon?: LucideIcon;
     size?: IconButtonSize;
     tone?: IconButtonTone;
+    disabled?: boolean;
   }>(),
-  { icon: undefined, size: "md", tone: "calm" },
+  { icon: undefined, size: "md", tone: "calm", disabled: false },
 );
 
 const isOpen = ref(false);
@@ -30,10 +31,17 @@ const menuId = useId();
 const root = useTemplateRef("root");
 
 watch(isOpen, (open) => (open ? listenForMoves() : stopListening()));
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) isOpen.value = false;
+  },
+);
 
 onBeforeUnmount(stopListening);
 
 async function toggle(): Promise<void> {
+  if (props.disabled) return;
   if (isOpen.value) return close();
   position.value = placeUnder(trigger());
   isOpen.value = true;
@@ -113,6 +121,7 @@ function stopListening(): void {
       :label
       :size
       :tone
+      :disabled
       aria-haspopup="menu"
       :aria-expanded="isOpen"
       :aria-controls="isOpen ? menuId : undefined"

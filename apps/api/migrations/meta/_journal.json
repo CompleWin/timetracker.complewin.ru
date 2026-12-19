@@ -148,6 +148,20 @@
       "when": 1797152553243,
       "tag": "0020_recent_tasks_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797171787656,
+      "tag": "0021_offline_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797190937981,
+      "tag": "0022_timer_history",
+      "breakpoints": true
     }
   ]
 }

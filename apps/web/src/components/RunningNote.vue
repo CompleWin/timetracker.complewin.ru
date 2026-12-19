@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { Check, PenLine } from "@lucide/vue";
-import { SESSION_NOTE_MAX_LENGTH } from "@stt/shared";
+import { SESSION_NOTE_MAX_LENGTH, type SessionWithTask } from "@stt/shared";
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useNoteAutosave } from "../note-autosave.ts";
 
-const props = defineProps<{ sessionId: string; note: string; title: string }>();
+const props = defineProps<{ session: SessionWithTask; note: string; title: string }>();
 
 const { t } = useI18n();
 const editing = ref(false);
 const field = useTemplateRef("field");
 const opener = useTemplateRef("opener");
-const { note, saved, flush, sync } = useNoteAutosave(props.sessionId, props.note);
+const { note, saved, flush, sync } = useNoteAutosave(() => props.session);
 
 const firstLine = computed(() => note.value.split("\n")[0] ?? "");
 
@@ -26,7 +26,7 @@ async function open(): Promise<void> {
 async function close(returnFocus: boolean): Promise<void> {
   if (!editing.value) return;
   editing.value = false;
-  flush();
+  void flush();
   if (!returnFocus) return;
   await nextTick();
   opener.value?.focus();

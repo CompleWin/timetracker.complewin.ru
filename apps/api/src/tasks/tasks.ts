@@ -10,7 +10,7 @@ import { and, eq, isNotNull, isNull, or, type SQL } from "drizzle-orm";
 import { archivedAtAfter } from "../db/archive.ts";
 import type { Database } from "../db/client.ts";
 import { sortByName } from "../db/order.ts";
-import { projects, tasks, timeEntries } from "../db/schema.ts";
+import { projects, tasks, timeEntries, timerRuns } from "../db/schema.ts";
 import { notFound, taskArchived, validationError } from "../http/errors.ts";
 import { rememberDeletedNotionPage } from "../notion/deleted-pages.ts";
 import { isActiveProject } from "../projects/projects.ts";
@@ -108,8 +108,9 @@ export async function updateTask(
 }
 
 export async function deleteTask(db: Database, userId: string, id: string): Promise<void> {
-  const [, , removed] = await db.batch([
+  const [, , , removed] = await db.batch([
     rememberDeletedNotionPage(db, userId, id),
+    db.delete(timerRuns).where(and(eq(timerRuns.userId, userId), eq(timerRuns.taskId, id))),
     db.delete(timeEntries).where(and(eq(timeEntries.userId, userId), eq(timeEntries.taskId, id))),
     db
       .delete(tasks)

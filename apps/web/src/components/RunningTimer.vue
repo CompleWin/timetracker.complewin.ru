@@ -4,7 +4,6 @@ import { formatTime, type Project, type SessionWithTask } from "@stt/shared";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
-import { isOnline } from "../connection.ts";
 import MetaSeparator from "./MetaSeparator.vue";
 import RunningNote from "./RunningNote.vue";
 import TimerClock from "./TimerClock.vue";
@@ -52,7 +51,7 @@ const since = computed(() =>
         <MetaSeparator />
         <span>{{ since }}</span>
         <MetaSeparator />
-        <RunningNote :session-id="session.id" :note="session.note" :title="session.task.title" />
+        <RunningNote :session :note="session.note" :title="session.task.title" />
       </div>
     </div>
     <TimerClock
@@ -64,7 +63,6 @@ const since = computed(() =>
       :label="t('timers.stopTask', { title: session.task.title })"
       size="lg"
       tone="stop"
-      :disabled="!isOnline"
       @click="emit('stop')"
     >
       <Square :size="15" aria-hidden="true" class="fill-current" />

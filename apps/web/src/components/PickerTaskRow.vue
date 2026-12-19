@@ -11,6 +11,7 @@ import {
 import { computed, useTemplateRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
+import { isOnline } from "../connection.ts";
 import { currentLocale } from "../i18n.ts";
 import AppIconButton from "./ui/AppIconButton.vue";
 import AppPulseDot from "./ui/AppPulseDot.vue";
@@ -93,7 +94,13 @@ function openContext(event: MouseEvent): void {
         {{ today }}
       </span>
     </button>
-    <AppIconButton v-if="!selectionOnly" :label="pinLabel" size="sm" @click="emit('pin')">
+    <AppIconButton
+      v-if="!selectionOnly"
+      :label="pinLabel"
+      size="sm"
+      :disabled="!isOnline"
+      @click="emit('pin')"
+    >
       <Star
         :size="17"
         aria-hidden="true"
