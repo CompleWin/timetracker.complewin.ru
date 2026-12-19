@@ -32,11 +32,10 @@ import {
   projectTask,
   projectTaskSessions,
 } from "../offline/projection.ts";
-import { isLocalId, StorageWriteError } from "../offline/types.ts";
 import { serverNowMs, useServerNow } from "../server-clock.ts";
 import { useOfflineStore } from "../stores/offline.ts";
 import { useSessionStore } from "../stores/session.ts";
-import { changeTimer } from "../timers.ts";
+import { startTaskTimer, stopTimers } from "../timers.ts";
 
 type OpenDialog =
   | { kind: "session"; session?: Session }
@@ -125,6 +124,13 @@ watch(
 );
 watch(timeZone, load);
 watch(
+  () => offline.snapshot?.lastConfirmation,
+  () => {
+    latestLoad++;
+    hydrateFromSnapshot();
+  },
+);
+watch(
   () => offline.syncVersion,
   () => {
     if (isOnline.value && account.user !== null) void load();
@@ -206,51 +212,14 @@ function activeTimersCount(): number {
 async function startTimer(): Promise<void> {
   const currentTask = task.value;
   if (currentTask === null) return;
-  const startedAt = new Date(serverNowMs()).toISOString();
-  if (!isOnline.value) {
-    await runStorageAction(() => offline.enqueueStart(currentTask, startedAt, activeTimersCount()));
-    return;
-  }
-  const idempotencyKey = crypto.randomUUID();
-  try {
-    await changeTimer(() => api.startTimer(props.id, undefined, { idempotencyKey }));
-    await load();
-  } catch (error) {
-    if (!(error instanceof api.NetworkError)) throw error;
-    await runStorageAction(() =>
-      offline.enqueueStart(currentTask, startedAt, activeTimersCount(), idempotencyKey),
-    );
-  }
+  await changeAndReload(() => startTaskTimer(currentTask, activeTimersCount()));
 }
 
 async function stopTimer(): Promise<void> {
   const currentTask = task.value;
   const currentRunning = running.value;
   if (currentTask === null || currentRunning === undefined) return;
-  const stoppedAt = new Date(serverNowMs()).toISOString();
-  if (!isOnline.value || isLocalId(currentRunning.id)) {
-    await runStorageAction(() => offline.enqueueStop(currentRunning, currentTask, stoppedAt));
-    return;
-  }
-  try {
-    await changeTimer(() => api.stopTimer(props.id));
-    await load();
-  } catch (error) {
-    if (!(error instanceof api.NetworkError)) throw error;
-    await runStorageAction(() => offline.enqueueStop(currentRunning, currentTask, stoppedAt));
-  }
-}
-
-async function runStorageAction(action: () => Promise<unknown>): Promise<void> {
-  try {
-    await action();
-  } catch (error) {
-    if (error instanceof StorageWriteError) {
-      offline.reportStorageError();
-      return;
-    }
-    throw error;
-  }
+  await changeAndReload(() => stopTimers([{ ...currentRunning, task: currentTask }]));
 }
 
 function setArchived(archived: boolean): Promise<void> {

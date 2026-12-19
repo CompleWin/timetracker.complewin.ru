@@ -87,7 +87,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
       offline.liveNotes[session.id] === draft &&
       note.value === text;
 
-    async function saveOffline(retryAfterMs?: number): Promise<void> {
+    async function saveOffline(retryAt?: number): Promise<void> {
       if (offline.ownerUserId !== userId) return;
       try {
         await offline.enqueueEdit(
@@ -96,7 +96,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
           { note: text },
           { note: sentEditedAt },
           idempotencyKey,
-          retryAfterMs,
+          retryAt,
         );
         if (isCurrentDraft()) {
           savedText = text;
@@ -118,7 +118,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
         return;
       }
       try {
-        const updated = await api.updateSession(
+        const { session: updated } = await api.updateSession(
           session.id,
           { note: text, fieldEditedAt: { note: sentEditedAt } },
           { idempotencyKey },
@@ -130,11 +130,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
           saved.value = updated.note === text;
         }
       } catch (error) {
-        if (isRetryableError(error)) {
-          await saveOffline(
-            error instanceof api.HttpError ? (error.retryAfterMs ?? SAVE_DELAY_MS) : undefined,
-          );
-        }
+        if (api.isRetryableError(error)) await saveOffline(api.retryAt(error));
       }
     } finally {
       inFlightCount -= 1;
@@ -142,9 +138,4 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
   }
 
   return { note, saved, flush, sync };
-}
-
-function isRetryableError(error: unknown): boolean {
-  if (error instanceof api.NetworkError) return true;
-  return error instanceof api.HttpError && (error.status === 429 || error.status >= 500);
 }

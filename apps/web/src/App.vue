@@ -45,7 +45,10 @@ const banner = computed<BannerState | null>(() => {
     return { icon: WifiOff, text: t("connection.offline") };
   }
   if (offline.ownerUserId === null) return null;
-  if (offline.syncing || (offline.pendingCount > 0 && !offline.temporaryError)) {
+  if (
+    offline.syncing ||
+    (offline.pendingCount > 0 && !offline.temporaryError && !offline.failedCount)
+  ) {
     return { icon: RefreshCw, text: t("connection.sending") };
   }
   if (offline.temporaryError && offline.pendingCount > 0) {

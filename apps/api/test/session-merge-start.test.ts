@@ -131,7 +131,7 @@ describe("запуск таймера сразу после остановки",
 });
 
 describe("напоминание о продолженной сессии", () => {
-  it("8. сессия 3 ч 10 мин с напоминанием остановлена и через 30 с запущена снова: следующий cron отправляет новое напоминание", async () => {
+  it("18. сессия 3 ч 10 мин с напоминанием остановлена и через 30 с запущена снова: следующий cron отправляет новое напоминание", async () => {
     const bot = fakeBot();
     const { session } = await loginWithBotAccess();
     const task = await createTask(session, { title: "Anki" }, atSecond(0));
@@ -144,12 +144,17 @@ describe("напоминание о продолженной сессии", () =
     bot.forget();
     await runCron(atMinute(191).now);
 
-    expect(resumed).toMatchObject({ id: anki.id, startedAt: anki.startedAt });
+    expect(resumed).toMatchObject({
+      id: anki.id,
+      startedAt: anki.startedAt,
+      runId: expect.any(String),
+    });
+    expect(resumed.runId).not.toBe(anki.runId);
     expect(bot.sentMessages()).toMatchObject([
       {
         text: "⏰ «Anki» идёт уже 3:11:00. Остановить?",
         keyboard: [
-          [{ callback_data: `stop:${anki.id}` }],
+          [{ callback_data: `stop:${resumed.runId}` }],
           [{ callback_data: `snooze:${anki.id}` }],
         ],
       },

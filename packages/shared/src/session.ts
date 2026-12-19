@@ -43,7 +43,13 @@ export const sessionWithTaskSchema = sessionSchema.extend({
 
 export type SessionWithTask = z.infer<typeof sessionWithTaskSchema>;
 
-export const sessionResponse = z.object({ session: sessionSchema });
+export const sessionResponse = z.object({
+  session: sessionSchema,
+  mergedSessionIds: z.array(z.string()).optional(),
+  splitSession: sessionSchema.optional(),
+});
+
+export type SessionChange = z.infer<typeof sessionResponse>;
 
 export const sessionsResponse = z.object({ sessions: z.array(sessionSchema) });
 

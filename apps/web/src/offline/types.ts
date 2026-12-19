@@ -41,6 +41,7 @@ type QueueRecordBase = {
   status: QueueStatus;
   failure?: QueueFailure;
   attempted?: boolean;
+  retryAt?: number;
 };
 
 export type StartQueueRecord = QueueRecordBase & {
@@ -104,6 +105,7 @@ export type TaskDetailSnapshot = {
 
 export type UserSnapshot = {
   userId: string;
+  lastConfirmation?: string;
   user: User;
   clockOffsetMs: number;
   projects: Project[];

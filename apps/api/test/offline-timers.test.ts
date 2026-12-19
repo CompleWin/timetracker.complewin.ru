@@ -13,8 +13,11 @@ import { MISSING_ID, requireStatus, type SessionOpts } from "./harness/rest.ts";
 import { UUID, loginAs } from "./harness/session.ts";
 import { archiveTask, createTask, getTask, taskPath } from "./harness/tasks.ts";
 import {
+  buttonsOf,
+  callbackButton,
   fakeBot,
   loginWithBotAccess,
+  messageWithButton,
   only,
   pressButton,
   sendText,
@@ -36,13 +39,9 @@ import {
   type TestTimerSession,
 } from "./harness/timers.ts";
 
-type SessionWithRun = TestTimerSession & {
-  runId: string | null;
-};
-
 type BotTaskContext = BotUser & {
   taskId: string;
-  first: SessionWithRun;
+  first: TestTimerSession;
 };
 
 const AT_10_00 = atClock("10:00");
@@ -80,21 +79,19 @@ async function startRun(
   taskId: string,
   opts: SessionOpts = {},
   body?: unknown,
-): Promise<SessionWithRun> {
+): Promise<TestTimerSession> {
   const response = await requestStartBody(session, taskId, body, opts);
   return requireStatus(response, 201, `POST ${taskPath(taskId)}/start`).body
-    .session as SessionWithRun;
+    .session as TestTimerSession;
 }
 
-async function stopViaTelegram(
-  sender: Sender,
-  sessionId: string,
-  opts: SessionOpts,
-): Promise<void> {
+async function stopViaTelegram(sender: Sender, opts: SessionOpts): Promise<void> {
   bot.forget();
   await sendText(sender, "/status", opts);
   const status = only(bot.sentMessages());
-  const press = await pressButton(sender, status, `stop:${sessionId}`, opts);
+  const callbackData = only(buttonsOf(status)).callback_data;
+  if (callbackData === undefined) throw new Error("Expected a stop callback");
+  const press = await pressButton(sender, status, callbackData, opts);
   expect(press.response.status).toBe(200);
 }
 
@@ -105,9 +102,9 @@ async function botTaskStartedAt10(): Promise<BotTaskContext> {
   return { ...user, taskId: task.id, first };
 }
 
-async function resumedAfterTelegramStop(): Promise<BotTaskContext & { resumed: SessionWithRun }> {
+async function resumedAfterTelegramStop(): Promise<BotTaskContext & { resumed: TestTimerSession }> {
   const ctx = await botTaskStartedAt10();
-  await stopViaTelegram(ctx.sender, ctx.first.id, AT_10_25);
+  await stopViaTelegram(ctx.sender, AT_10_25);
   const resumed = await startRun(ctx.session, ctx.taskId, { now: clockSecondsIso("10:25:30") });
   return { ...ctx, resumed };
 }
@@ -220,7 +217,7 @@ describe("POST /api/tasks/:id/start с startedAt и завершённый оф�
         },
       },
     });
-    const started = response.body.session as SessionWithRun;
+    const started = response.body.session as TestTimerSession;
     expect(await getActiveTimers(session, AT_11_00)).toMatchObject({
       status: 200,
       body: {
@@ -443,7 +440,7 @@ describe("POST /api/sessions/:id/stop с stoppedAt и runId", () => {
 
   it("6. таймер с 10:00 остановлен в Telegram в 10:25, офлайн-остановка 10:20 в 11:00 даёт конец 10:20 (1200 с), повтор ничего не меняет", async () => {
     const { session, sender, taskId, first } = await botTaskStartedAt10();
-    await stopViaTelegram(sender, first.id, AT_10_25);
+    await stopViaTelegram(sender, AT_10_25);
 
     const stopBody = { stoppedAt: clockIso("10:20"), runId: first.runId };
     const expected = {
@@ -469,7 +466,7 @@ describe("POST /api/sessions/:id/stop с stoppedAt и runId", () => {
 
   it("6. таймер с 10:00 остановлен в Telegram в 10:20, более поздняя офлайн-остановка 10:25 в 11:00 оставляет 10:20 (1200 с), повтор ничего не меняет", async () => {
     const { session, sender, taskId, first } = await botTaskStartedAt10();
-    await stopViaTelegram(sender, first.id, AT_10_20);
+    await stopViaTelegram(sender, AT_10_20);
 
     const stopBody = { stoppedAt: clockIso("10:25"), runId: first.runId };
     const expected = {
@@ -510,7 +507,9 @@ describe("POST /api/sessions/:id/stop с stoppedAt и runId", () => {
       body: { session: { id: first.id, endedAt: clockIso("10:20"), durationSec: 1200 } },
     });
 
-    const press = await pressButton(sender, status, `stop:${first.id}`, AT_10_25);
+    const callbackData = only(buttonsOf(status)).callback_data;
+    if (callbackData === undefined) throw new Error("Expected a stop callback");
+    const press = await pressButton(sender, status, callbackData, AT_10_25);
     expect(press.response.status).toBe(200);
     expect(await getTimerSession(session, first.id, AT_11_00)).toMatchObject({
       status: 200,
@@ -602,11 +601,11 @@ describe("запоздалая остановка первого запуска 
         ],
       },
     });
-    const activeId = (activeResponse.body.sessions as SessionWithRun[])[0]?.id;
+    const activeId = (activeResponse.body.sessions as TestTimerSession[])[0]?.id;
 
     const listResponse = await getTaskSessions(session, taskId, {}, AT_11_00);
     expect(listResponse.status).toBe(200);
-    const sessions = listResponse.body.sessions as SessionWithRun[];
+    const sessions = listResponse.body.sessions as TestTimerSession[];
     expect(sessions).toHaveLength(2);
     expect(sessions).toEqual(
       expect.arrayContaining([
@@ -685,7 +684,7 @@ describe("запоздалая остановка первого запуска 
     ).toMatchObject({ status: 200 });
 
     const sessions = (await getTaskSessions(session, taskId, {}, AT_11_00)).body
-      .sessions as SessionWithRun[];
+      .sessions as TestTimerSession[];
     expect(sessions).toHaveLength(2);
     expect(sessions).toEqual(
       expect.arrayContaining([
@@ -734,7 +733,7 @@ describe("запоздалая остановка первого запуска 
 
   it("7. если второй запуск начался через >60 с (новый id), запоздалая офлайн-остановка первого запуска уточняет только первую сессию", async () => {
     const { session, sender, taskId, first } = await botTaskStartedAt10();
-    await stopViaTelegram(sender, first.id, AT_10_25);
+    await stopViaTelegram(sender, AT_10_25);
     const second = await startRun(session, taskId, atClock("10:27"));
     expect(second.id).not.toBe(first.id);
 
@@ -769,7 +768,7 @@ describe("запоздалая остановка первого запуска 
 describe("ручное исправление конца поверх офлайн-остановок", () => {
   it("9. после остановки в Telegram (10:25) и ручной правки конца на 10:28 в 10:40 офлайн-остановка 10:20 в 11:00 оставляет 10:28, а новая ручная правка на 10:18 сохраняет 10:18", async () => {
     const { session, sender, taskId, first } = await botTaskStartedAt10();
-    await stopViaTelegram(sender, first.id, AT_10_25);
+    await stopViaTelegram(sender, AT_10_25);
     await editSession(session, first.id, { endedAt: clockIso("10:28") }, AT_10_40);
 
     expect(
@@ -824,6 +823,92 @@ describe("ручное исправление конца поверх офлай
     ).toMatchObject({
       status: 200,
       body: { session: { id: running.id, endedAt: clockIso("10:28"), durationSec: 1680 } },
+    });
+  });
+});
+
+describe("запоздалые действия после продолжения таймера", () => {
+  it("16. ручной конец 10:18 сохраняет одну сессию после запоздалой остановки первого запуска", async () => {
+    const { session, task } = await loginWithTask();
+    const first = await startRun(session, task.id, AT_10_00);
+    await stopTimer(session, task.id, AT_10_25);
+    const resumed = await startRun(session, task.id, { now: clockSecondsIso("10:25:30") });
+    expect(resumed.id).toBe(first.id);
+    expect(resumed.runId).not.toBe(first.runId);
+
+    const interval = {
+      id: first.id,
+      startedAt: clockIso("10:00"),
+      endedAt: clockIso("10:18"),
+      durationSec: 1080,
+    };
+    expect(
+      await editSession(session, resumed.id, { endedAt: interval.endedAt }, AT_10_40),
+    ).toMatchObject(interval);
+
+    expect(
+      await requestStopBody(
+        session,
+        first.id,
+        { stoppedAt: clockIso("10:20"), runId: first.runId },
+        AT_11_00,
+      ),
+    ).toMatchObject({ status: 200, body: { session: interval } });
+    expect(await getTaskSessions(session, task.id, {}, AT_11_00)).toMatchObject({
+      status: 200,
+      body: { sessions: [interval] },
+    });
+    expect(await getActiveTimers(session, AT_11_00)).toMatchObject({
+      status: 200,
+      body: { sessions: [] },
+    });
+    expect(await getTask(session, task.id, AT_11_00)).toMatchObject({
+      status: 200,
+      body: { task: { totalSec: 1080 } },
+    });
+  });
+
+  it("18. старая кнопка Telegram и прежний stop:<sessionId> не останавливают продолжение, актуальная кнопка останавливает", async () => {
+    const { session, sender, taskId, first } = await botTaskStartedAt10();
+    await sendText(sender, "/status", AT_10_20);
+    const oldStatus = only(bot.sentMessages());
+    const oldStop = `stop:${first.runId}`;
+    expect(oldStatus.keyboard).toMatchObject([[{ callback_data: oldStop }]]);
+
+    const legacyStop = `stop:${first.id}`;
+    const legacyMessage = messageWithButton(sender, callbackButton("Anki", legacyStop));
+    expect((await pressButton(sender, legacyMessage, legacyStop, AT_10_25)).response.status).toBe(
+      200,
+    );
+    expect(await getTimerSession(session, first.id, AT_10_25)).toMatchObject({
+      status: 200,
+      body: { session: { endedAt: AT_10_25.now } },
+    });
+
+    const resumed = await startRun(session, taskId, { now: clockSecondsIso("10:25:30") });
+    expect(resumed.id).toBe(first.id);
+    expect(resumed.runId).not.toBe(first.runId);
+
+    expect((await pressButton(sender, oldStatus, oldStop, AT_10_40)).response.status).toBe(200);
+    expect((await pressButton(sender, legacyMessage, legacyStop, AT_10_40)).response.status).toBe(
+      200,
+    );
+    expect(await getActiveTimers(session, AT_10_40)).toMatchObject({
+      status: 200,
+      body: { sessions: [{ id: resumed.id, runId: resumed.runId, endedAt: null }] },
+    });
+
+    bot.forget();
+    await sendText(sender, "/status", AT_11_00);
+    const currentStatus = only(bot.sentMessages());
+    const currentStop = `stop:${resumed.runId}`;
+    expect(currentStatus.keyboard).toMatchObject([[{ callback_data: currentStop }]]);
+    expect((await pressButton(sender, currentStatus, currentStop, AT_11_00)).response.status).toBe(
+      200,
+    );
+    expect(await getTaskSessions(session, taskId, {}, AT_11_00)).toMatchObject({
+      status: 200,
+      body: { sessions: [{ id: resumed.id, endedAt: AT_11_00.now, durationSec: 3600 }] },
     });
   });
 });

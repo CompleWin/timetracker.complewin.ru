@@ -31,6 +31,7 @@ import {
   type NotionDatabaseProperties,
   type Project,
   type Session,
+  type SessionChange,
   type SessionOverlap,
   type SessionWithTask,
   type StartTimerBody,
@@ -108,6 +109,7 @@ export class HttpError extends Error {
 export type RequestOptions = {
   idempotencyKey?: string;
   userId?: string;
+  runId?: string | null;
 };
 
 export class NetworkError extends Error {
@@ -118,6 +120,18 @@ export class NetworkError extends Error {
 
 export function isApiError(error: unknown, code: string): error is HttpError {
   return error instanceof HttpError && error.code === code;
+}
+
+export function isRetryableError(error: unknown): boolean {
+  return (
+    error instanceof NetworkError ||
+    (error instanceof HttpError && (error.status === 429 || error.status >= 500))
+  );
+}
+
+export function retryAt(error: unknown, delayMs = 1000): number {
+  if (!isRetryableError(error)) throw error;
+  return Date.now() + (error instanceof HttpError ? (error.retryAfterMs ?? delayMs) : delayMs);
 }
 
 export async function fetchEnvironment(): Promise<string> {
@@ -139,6 +153,15 @@ export async function fetchCurrentUser(): Promise<User | null> {
   } catch (error) {
     if (error instanceof HttpError && error.status === 401) return null;
     throw error;
+  }
+}
+
+export async function verifySession(userId: string): Promise<boolean> {
+  try {
+    const response = await send("HEAD", "/api/me", undefined, { userId });
+    return response.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -206,18 +229,17 @@ export async function createSession(
   taskId: string,
   body: CreateSessionBody,
   options?: RequestOptions,
-): Promise<Session> {
+): Promise<SessionChange> {
   const path = `/api/tasks/${taskId}/sessions`;
-  return sessionResponse.parse(await request("POST", path, body, options)).session;
+  return sessionResponse.parse(await request("POST", path, body, options));
 }
 
 export async function updateSession(
   id: string,
   body: UpdateSessionBody,
   options?: RequestOptions,
-): Promise<Session> {
-  return sessionResponse.parse(await request("PATCH", `/api/sessions/${id}`, body, options))
-    .session;
+): Promise<SessionChange> {
+  return sessionResponse.parse(await request("PATCH", `/api/sessions/${id}`, body, options));
 }
 
 export async function deleteSession(id: string): Promise<void> {
@@ -251,22 +273,16 @@ export async function stopSession(
   id: string,
   body?: StopSessionBody,
   options?: RequestOptions,
-): Promise<Session> {
-  return sessionResponse.parse(await request("POST", `/api/sessions/${id}/stop`, body, options))
-    .session;
+): Promise<SessionChange> {
+  return sessionResponse.parse(await request("POST", `/api/sessions/${id}/stop`, body, options));
 }
 
 export async function startTimer(
   taskId: string,
   body?: StartTimerBody,
   options?: RequestOptions,
-): Promise<Session> {
-  return sessionResponse.parse(await request("POST", `/api/tasks/${taskId}/start`, body, options))
-    .session;
-}
-
-export async function stopTimer(taskId: string): Promise<Session> {
-  return sessionResponse.parse(await request("POST", `/api/tasks/${taskId}/stop`)).session;
+): Promise<SessionChange> {
+  return sessionResponse.parse(await request("POST", `/api/tasks/${taskId}/start`, body, options));
 }
 
 export async function fetchNotionConnection(): Promise<NotionConnection | null> {
@@ -367,6 +383,7 @@ async function send(
   const userId = options?.userId ?? sessionOwner;
   if (userId !== sessionOwner) throw new HttpError(401, "unauthorized");
   if (userId !== null && path.startsWith("/api/")) headers["X-STT-User-Id"] = userId;
+  if (options?.runId) headers["X-STT-Run-Id"] = options.runId;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (options?.idempotencyKey !== undefined) {
     headers[IDEMPOTENCY_KEY_HEADER] = options.idempotencyKey;

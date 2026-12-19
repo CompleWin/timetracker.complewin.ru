@@ -1,4 +1,4 @@
-import type { Session } from "@stt/shared";
+import type { SessionChange } from "@stt/shared";
 import * as api from "../api.ts";
 import { changeQueue } from "./db.ts";
 import { pendingRecords } from "./projection.ts";
@@ -62,8 +62,9 @@ export async function runQueueSync(
   userId: string,
   onProgress: () => Promise<void>,
   isOwner: () => boolean,
+  retryDelayMs: number,
 ): Promise<SyncOutcome> {
-  const run = () => syncUserQueue(userId, onProgress, isOwner);
+  const run = () => syncUserQueue(userId, onProgress, isOwner, retryDelayMs);
   if (typeof navigator !== "undefined" && navigator.locks !== undefined) {
     let lockedResult: SyncOutcome | undefined;
     await navigator.locks.request(
@@ -91,11 +92,11 @@ async function syncUserQueue(
   userId: string,
   onProgress: () => Promise<void>,
   isOwner: () => boolean,
+  retryDelayMs: number,
 ): Promise<SyncOutcome> {
   const blockedTargets = new Set<string>();
   let changed = false;
-  let temporaryError = false;
-  let retryAfterMs: number | undefined;
+  let nextRetry = Infinity;
 
   while (isOwner()) {
     const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
@@ -110,6 +111,11 @@ async function syncUserQueue(
     });
     if (record === undefined || !isOwner()) break;
     const target = targetOf(record);
+    if (record.retryAt !== undefined && record.retryAt > Date.now()) {
+      blockedTargets.add(target);
+      nextRetry = Math.min(nextRetry, record.retryAt);
+      continue;
+    }
     const step = await deliverRecord(record);
     if (step.kind === "unauthorized") {
       return {
@@ -120,20 +126,20 @@ async function syncUserQueue(
       };
     }
     if (step.kind === "temporary") {
-      temporaryError = true;
+      const retryAt = Date.now() + (step.retryAfterMs ?? retryDelayMs);
+      await changeQueue(userId, (records) => {
+        const current = records.find(
+          (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
+        );
+        return { result: undefined, put: current ? [{ ...current, retryAt }] : [] };
+      });
       blockedTargets.add(target);
-      if (step.retryAfterMs !== undefined) {
-        retryAfterMs =
-          retryAfterMs === undefined
-            ? step.retryAfterMs
-            : Math.max(retryAfterMs, step.retryAfterMs);
-      }
+      nextRetry = Math.min(nextRetry, retryAt);
       if (!navigator.onLine) break;
       continue;
     }
     if (step.kind === "failed") {
       await rejectRecord(record, step.failure);
-      blockedTargets.add(target);
     }
     changed = true;
     await onProgress();
@@ -143,8 +149,8 @@ async function syncUserQueue(
   return {
     changed,
     unauthorized: false,
-    temporaryError,
-    retryAfterMs,
+    temporaryError: Number.isFinite(nextRetry),
+    retryAfterMs: Number.isFinite(nextRetry) ? Math.max(0, nextRetry - Date.now()) : undefined,
     deferredByLock: false,
   };
 }
@@ -158,48 +164,46 @@ type DeliveryStep =
 async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
   const options = { idempotencyKey: record.idempotencyKey, userId: record.userId };
   try {
-    if (record.kind === "start" || record.kind === "create") {
-      const session =
-        record.kind === "start"
-          ? await api.startTimer(record.taskId, { startedAt: record.startedAt }, options)
-          : await api.createSession(
-              record.taskId,
-              { startedAt: record.startedAt, endedAt: record.endedAt, note: record.note },
-              options,
-            );
-      await confirmCreation(record, session);
-    } else {
-      if (record.kind === "stop") {
-        await api.stopSession(
+    let change: SessionChange;
+    switch (record.kind) {
+      case "start":
+        change = await api.startTimer(record.taskId, { startedAt: record.startedAt }, options);
+        break;
+      case "create":
+        change = await api.createSession(
+          record.taskId,
+          { startedAt: record.startedAt, endedAt: record.endedAt, note: record.note },
+          options,
+        );
+        break;
+      case "stop":
+        change = await api.stopSession(
           record.sessionId,
           { stoppedAt: record.stoppedAt, ...(record.runId !== null && { runId: record.runId }) },
           options,
         );
-      } else {
-        await api.updateSession(
+        break;
+      case "edit":
+        change = await api.updateSession(
           record.sessionId,
           { ...record.changes, fieldEditedAt: record.fieldEditedAt },
           options,
         );
-      }
-      await changeQueue(record.userId, (records) => ({
-        result: undefined,
-        remove: records.some(
-          (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
-        )
-          ? [record.id]
-          : [],
-      }));
+        break;
     }
+    await confirmRecord(record, change);
     return { kind: "done" };
   } catch (error) {
     return classifyError(error);
   }
 }
 
-type Creation = Extract<QueueRecord, { kind: "start" | "create" }>;
-
-async function confirmCreation(record: Creation, session: Session): Promise<void> {
+async function confirmRecord(record: QueueRecord, change: SessionChange): Promise<void> {
+  const { session, mergedSessionIds = [] } = change;
+  const localId =
+    record.kind === "start" || record.kind === "create" ? record.localSessionId : undefined;
+  const aliases = new Set(mergedSessionIds);
+  if (localId) aliases.add(localId);
   await changeQueue(record.userId, (records) => {
     if (
       !records.some(
@@ -209,11 +213,12 @@ async function confirmCreation(record: Creation, session: Session): Promise<void
       return { result: undefined };
     const put: QueueRecord[] = [];
     for (const item of records) {
-      if (item.kind === "edit" && item.sessionId === record.localSessionId) {
+      if (item.id === record.id || (item.kind !== "stop" && item.kind !== "edit")) continue;
+      if (!aliases.has(item.sessionId)) continue;
+      if (item.kind === "stop") {
+        put.push({ ...item, sessionId: session.id, runId: item.runId ?? session.runId });
+      } else {
         put.push({ ...item, sessionId: session.id });
-      }
-      if (item.kind === "stop" && item.sessionId === record.localSessionId) {
-        put.push({ ...item, sessionId: session.id, runId: session.runId });
       }
     }
     if (
@@ -244,7 +249,8 @@ async function confirmCreation(record: Creation, session: Session): Promise<void
       result: undefined,
       remove: [record.id],
       put,
-      link: { localId: record.localSessionId, session },
+      links: [...aliases].map((id) => ({ id, session })),
+      confirmation: { record, change },
     };
   });
 }

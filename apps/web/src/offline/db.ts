@@ -1,3 +1,4 @@
+import { applyConfirmation, type Confirmation } from "./confirmation.ts";
 import { StorageWriteError, type QueueRecord, type UserSnapshot } from "./types.ts";
 
 const DB_NAME = "stt-offline";
@@ -151,7 +152,11 @@ export async function readSnapshot(userId: string): Promise<UserSnapshot | null>
 export async function writeSnapshot(snapshot: UserSnapshot): Promise<void> {
   const plain = clonePlain(snapshot);
   await runWrite([SNAPSHOT_STORE], (tx) => {
-    tx.objectStore(SNAPSHOT_STORE).put(plain);
+    const store = tx.objectStore(SNAPSHOT_STORE);
+    const current = store.get(snapshot.userId);
+    current.onsuccess = () => {
+      if (current.result?.lastConfirmation === plain.lastConfirmation) store.put(plain);
+    };
   });
 }
 
@@ -179,7 +184,8 @@ type QueueUpdate<Result> = {
   result: Result;
   put?: QueueRecord[];
   remove?: string[];
-  link?: { localId: string; session: SessionLink };
+  links?: { id: string; session: SessionLink }[];
+  confirmation?: Confirmation;
 };
 
 function linkPrefix(userId: string): string {
@@ -192,7 +198,7 @@ export async function changeQueue<Result>(
   localIds: string[] = [],
 ): Promise<Result> {
   let result!: Result;
-  await runWrite([QUEUE_STORE, META_STORE], (tx) => {
+  await runWrite([QUEUE_STORE, META_STORE, SNAPSHOT_STORE], (tx) => {
     const store = tx.objectStore(QUEUE_STORE);
     const meta = tx.objectStore(META_STORE);
     const links = new Map<string, SessionLink>();
@@ -211,12 +217,19 @@ export async function changeQueue<Result>(
         result = change.result;
         for (const id of change.remove ?? []) store.delete(id);
         for (const record of change.put ?? []) store.put(clonePlain(record));
-        if (change.link !== undefined) {
-          const { localId, session } = change.link;
+        for (const { id, session } of change.links ?? []) {
           meta.put({
-            key: linkPrefix(userId) + localId,
+            key: linkPrefix(userId) + id,
             session: { id: session.id, runId: session.runId },
           });
+        }
+        const confirmation = change.confirmation;
+        if (confirmation) {
+          const snapshots = tx.objectStore(SNAPSHOT_STORE);
+          const read = snapshots.get(userId);
+          read.onsuccess = () => {
+            if (read.result) snapshots.put(applyConfirmation(read.result, confirmation));
+          };
         }
       } catch {
         tx.abort();

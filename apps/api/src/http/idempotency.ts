@@ -1,4 +1,4 @@
-import type { Session } from "@stt/shared";
+import type { SessionChange } from "@stt/shared";
 import { and, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Context } from "hono";
@@ -20,11 +20,13 @@ export type SessionWrite = {
   userId: string;
   now: Date;
   statements: BatchItem<"sqlite">[];
+  mergedSessionIds?: string[];
+  splitSession?: TimeEntryRow;
 };
 
 type IdempotentReply = {
   status: ContentfulStatusCode;
-  body: { session: Session };
+  body: SessionChange;
 };
 
 export function readIdempotencyKey(c: Context<AuthedEnv>): string | null {
@@ -56,8 +58,11 @@ export async function runIdempotent(
     const revision = await readRevision(db, userId);
     const statements: SessionWrite["statements"] = [];
     try {
-      const entry = await prepare({ db, userId, now, statements });
-      const body = { session: toSession(entry, now) };
+      const write: SessionWrite = { db, userId, now, statements };
+      const entry = await prepare(write);
+      const body: SessionChange = { session: toSession(entry, now) };
+      if (write.mergedSessionIds) body.mergedSessionIds = write.mergedSessionIds;
+      if (write.splitSession) body.splitSession = toSession(write.splitSession, now);
       if (statements.length > 0) statements.push(queueSessionChange(db, userId, entry.taskId, now));
       if (key !== null) {
         statements.push(

@@ -34,14 +34,15 @@ export const timerSessions = new Hono<AuthedEnv>()
     const key = readIdempotencyKey(c);
     const body = await optionalJsonBody(c, stopSessionBody);
     const db = database(c.env);
-    if (body === undefined && key === null) {
+    const expectedRunId = c.req.header("X-STT-Run-Id");
+    if (body === undefined && key === null && expectedRunId === undefined) {
       return c.json({
         session: await stopSession(db, c.var.user.id, c.req.param("id"), c.var.now),
       });
     }
     const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 200, (write) =>
       body === undefined
-        ? stopSessionById(write, c.req.param("id"))
+        ? stopSessionById(write, c.req.param("id"), expectedRunId)
         : stopSessionOffline(write, c.req.param("id"), body),
     );
     return c.json(reply.body, reply.status);

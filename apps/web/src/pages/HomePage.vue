@@ -34,12 +34,11 @@ import AppSkeleton from "../components/ui/AppSkeleton.vue";
 import { isOnline } from "../connection.ts";
 import { secondsByTask, startedIn } from "../day-sessions.ts";
 import { projectActiveSessions, projectPeriodSessions } from "../offline/projection.ts";
-import { isLocalId, StorageWriteError } from "../offline/types.ts";
-import { serverNowMs, useServerNow } from "../server-clock.ts";
+import { useServerNow } from "../server-clock.ts";
 import { useOfflineStore } from "../stores/offline.ts";
 import { useSessionStore } from "../stores/session.ts";
 import { recentTasks } from "../task-picker.ts";
-import { changeTimer } from "../timers.ts";
+import { changeTimer, startTaskTimer, stopTimers } from "../timers.ts";
 
 type OpenDialog =
   | { kind: "newSession"; range?: SessionRange }
@@ -153,6 +152,14 @@ onMounted(() => {
 });
 useAutoRefresh(reload);
 watch([today, selectedDay], reloadDays);
+watch(
+  () => offline.snapshot?.lastConfirmation,
+  () => {
+    latestReload++;
+    latestDayReload++;
+    hydrateFromSnapshot();
+  },
+);
 watch(
   () => offline.syncVersion,
   () => {
@@ -329,22 +336,8 @@ async function hideGap(gap: HiddenGap): Promise<void> {
   }
 }
 
-async function startTask(task: Task): Promise<void> {
-  const startedAt = new Date(serverNowMs()).toISOString();
-  if (!isOnline.value) {
-    await runStorageAction(() => offline.enqueueStart(task, startedAt, running.value.length));
-    return;
-  }
-  const idempotencyKey = crypto.randomUUID();
-  try {
-    await changeTimer(() => api.startTimer(task.id, undefined, { idempotencyKey }));
-    await reload();
-  } catch (error) {
-    if (!(error instanceof api.NetworkError)) throw error;
-    await runStorageAction(() =>
-      offline.enqueueStart(task, startedAt, running.value.length, idempotencyKey),
-    );
-  }
+function startTask(task: Task): Promise<void> {
+  return changeAndReload(() => startTaskTimer(task, running.value.length));
 }
 
 function createAndStart({ title, projectId }: NewTaskRequest): Promise<void> {
@@ -360,58 +353,12 @@ function togglePin(task: Task): Promise<void> {
   return changeAndReload(() => api.updateTask(task.id, { pinned }));
 }
 
-async function stopSession(session: SessionWithTask): Promise<void> {
-  const stoppedAt = new Date(serverNowMs()).toISOString();
-  if (!isOnline.value || isLocalId(session.id)) {
-    await runStorageAction(() => offline.enqueueStop(session, session.task, stoppedAt));
-    return;
-  }
-  await offline.flushNoteFor(session.id);
-  try {
-    await changeTimer(() => api.stopSession(session.id));
-    await reload();
-  } catch (error) {
-    if (!(error instanceof api.NetworkError)) throw error;
-    await runStorageAction(() => offline.enqueueStop(session, session.task, stoppedAt));
-  }
+function stopSession(session: SessionWithTask): Promise<void> {
+  return changeAndReload(() => stopTimers([session]));
 }
 
-async function stopAll(): Promise<void> {
-  const sessions = [...running.value];
-  const stoppedAt = new Date(serverNowMs()).toISOString();
-  if (!isOnline.value || sessions.some((session) => isLocalId(session.id))) {
-    await runStorageAction(() => offline.enqueueStopAll(sessions, stoppedAt));
-    if (isOnline.value) await offline.flushQueue();
-    return;
-  }
-  for (const session of sessions) await offline.flushNoteFor(session.id);
-  const failedNetwork: SessionWithTask[] = [];
-  await Promise.all(
-    sessions.map(async (session) => {
-      try {
-        await changeTimer(() => api.stopSession(session.id));
-      } catch (error) {
-        if (error instanceof api.NetworkError) failedNetwork.push(session);
-        else throw error;
-      }
-    }),
-  );
-  if (failedNetwork.length > 0) {
-    await runStorageAction(() => offline.enqueueStopAll(failedNetwork, stoppedAt));
-  }
-  if (isOnline.value) await reload();
-}
-
-async function runStorageAction(action: () => Promise<unknown>): Promise<void> {
-  try {
-    await action();
-  } catch (error) {
-    if (error instanceof StorageWriteError) {
-      offline.reportStorageError();
-      return;
-    }
-    throw error;
-  }
+function stopAll(): Promise<void> {
+  return changeAndReload(() => stopTimers([...running.value]));
 }
 
 function archiveProject(project: Project): Promise<void> {

@@ -1,0 +1,90 @@
+import {
+  shiftDay,
+  type Session,
+  type SessionChange,
+  type SessionWithTask,
+  type Task,
+} from "@stt/shared";
+import type { QueueRecord, UserSnapshot } from "./types.ts";
+
+export type Confirmation = { record: QueueRecord; change: SessionChange };
+
+export function applyConfirmation(
+  snapshot: UserSnapshot,
+  { record, change }: Confirmation,
+): UserSnapshot {
+  const { session, mergedSessionIds = [], splitSession } = change;
+  const taskId = session.taskId;
+  const detail = snapshot.taskDetails[taskId];
+  const task = snapshot.tasks.find((item) => item.id === taskId) ?? detail?.task;
+  const summary = {
+    id: taskId,
+    title: task?.title ?? record.taskTitle,
+    projectId: task ? task.projectId : record.projectId,
+  };
+  const replaced = new Set([session.id, ...mergedSessionIds]);
+  const updates = splitSession ? [session, splitSession] : [session];
+  const rows = updates.map((item) => ({ ...item, task: summary }));
+  const byTime = (a: Session, b: Session) => Date.parse(a.startedAt) - Date.parse(b.startedAt);
+  const replace = (sessions: SessionWithTask[]) =>
+    [...sessions.filter((item) => !replaced.has(item.id)), ...rows].sort(byTime);
+  const period = (sessions: SessionWithTask[], from: string, to: string) =>
+    replace(sessions).filter((item) => item.startedAt >= from && item.startedAt < to);
+  const activeSessions = replace(snapshot.activeSessions).filter((item) => item.endedAt === null);
+  const runningSessionId = activeSessions.find((item) => item.taskId === taskId)?.id ?? null;
+  function updateTask(base: Task, previous: Session[]): Task {
+    const before = previous.reduce(
+      (total, item) => total + (replaced.has(item.id) ? item.durationSec : 0),
+      0,
+    );
+    const after = updates.reduce((total, item) => total + item.durationSec, 0);
+    const latest = (splitSession ?? session).startedAt;
+    return {
+      ...base,
+      runningSessionId,
+      totalSec: Math.max(0, base.totalSec + after - before),
+      lastStartedAt:
+        base.lastStartedAt && base.lastStartedAt > latest ? base.lastStartedAt : latest,
+    };
+  }
+  const day = snapshot.lastDay;
+  const today = shiftDay(
+    new Date(Date.now() + snapshot.clockOffsetMs).toISOString(),
+    snapshot.user.timezone,
+    0,
+  );
+  const known = new Map(
+    [...snapshot.activeSessions, ...(day?.todaySessions ?? []), ...(day?.weekSessions ?? [])].map(
+      (item) => [item.id, item],
+    ),
+  );
+  const next = {
+    ...snapshot,
+    lastConfirmation: record.idempotencyKey,
+    updatedAt: Date.now(),
+    activeSessions,
+    tasks: snapshot.tasks.map((item) =>
+      item.id === taskId ? updateTask(item, [...known.values()]) : item,
+    ),
+    lastDay: day && {
+      ...day,
+      weekSessions: period(day.weekSessions, day.from, day.to),
+      todaySessions: period(day.todaySessions, today.from, today.to),
+    },
+  };
+  if (detail) {
+    next.taskDetails = {
+      ...snapshot.taskDetails,
+      [taskId]: {
+        ...detail,
+        task: updateTask(detail.task, detail.sessions),
+        sessions: [...detail.sessions.filter((item) => !replaced.has(item.id)), ...updates].sort(
+          (a, b) => byTime(b, a),
+        ),
+        periodSessions: replace(detail.periodSessions),
+        updatedAt: next.updatedAt,
+      },
+    };
+  }
+  return next;
+}

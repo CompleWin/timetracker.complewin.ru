@@ -1,4 +1,4 @@
-import { bindSession } from "../api.ts";
+import { bindSession, verifySession } from "../api.ts";
 import { applyLocalEdit } from "../offline/local-edit.ts";
 import {
   MAX_RUNNING_TIMERS,
@@ -121,9 +121,7 @@ export const useOfflineStore = defineStore("offline", () => {
   function ensureListeners(): void {
     if (listenersAttached) return;
     listenersAttached = true;
-    onReconnect(() => {
-      if (ownerUserId.value !== null && !authPaused.value) void flushQueue();
-    });
+    onReconnect(() => void resumeQueue());
     listenQueueChanges((changedUserId, source) => {
       if (source === "account") {
         if (ownerUserId.value !== null) void checkOwner();
@@ -131,10 +129,20 @@ export const useOfflineStore = defineStore("offline", () => {
       }
       if (changedUserId !== ownerUserId.value) return;
       if (source === "server" && navigator.onLine) markOnline();
-      void reloadQueueFromDb().then(() => {
+      void reloadQueueFromDb(source === "server").then(() => {
         syncVersion.value += 1;
       });
     });
+  }
+
+  async function resumeQueue(): Promise<void> {
+    const userId = ownerUserId.value;
+    if (userId === null || pendingCount.value === 0) return;
+    if (authPaused.value) {
+      if (!(await verifySession(userId)) || userId !== ownerUserId.value) return;
+      authPaused.value = false;
+    }
+    await flushQueue();
   }
 
   async function checkOwner(): Promise<void> {
@@ -158,14 +166,19 @@ export const useOfflineStore = defineStore("offline", () => {
     return next;
   }
 
-  async function reloadQueueFromDb(): Promise<void> {
+  async function reloadQueueFromDb(confirmed = false): Promise<void> {
     const userId = ownerUserId.value;
     if (userId === null) {
       records.value = [];
       return;
     }
-    const stored = await listUserQueue(userId);
+    const [stored, latest] = await Promise.all([
+      listUserQueue(userId),
+      confirmed ? readSnapshot(userId) : null,
+    ]);
     if (ownerUserId.value !== userId) return;
+    if (latest && latest.lastConfirmation !== snapshot.value?.lastConfirmation)
+      snapshot.value = latest;
     records.value = stored;
     if (failed.value.length === 0) unsentOpen.value = false;
   }
@@ -417,7 +430,7 @@ export const useOfflineStore = defineStore("offline", () => {
     task: TaskInfo,
     startedAt: string,
     activeCount: number,
-    sentKey?: string,
+    sent?: { idempotencyKey: string; retryAt: number },
   ): Promise<StartQueueRecord | null> {
     if (activeCount >= MAX_RUNNING_TIMERS) return null;
     const userId = requireUserId();
@@ -433,8 +446,9 @@ export const useOfflineStore = defineStore("offline", () => {
         startedAt,
         note: "",
         noteEditedAt: null,
-        idempotencyKey: sentKey ?? crypto.randomUUID(),
-        attempted: sentKey !== undefined,
+        idempotencyKey: sent?.idempotencyKey ?? crypto.randomUUID(),
+        attempted: sent !== undefined,
+        retryAt: sent?.retryAt,
         createdAt: nextTimestamp(),
         status: "pending",
       };
@@ -445,11 +459,11 @@ export const useOfflineStore = defineStore("offline", () => {
     });
   }
 
-  async function enqueueStop(session: Session, task: TaskInfo, stoppedAt: string): Promise<void> {
-    await enqueueStopAll([{ ...session, task }], stoppedAt);
-  }
-
-  async function enqueueStopAll(sessions: SessionWithTask[], stoppedAt: string): Promise<void> {
+  async function enqueueStopAll(
+    sessions: SessionWithTask[],
+    stoppedAt: string,
+    sent?: { idempotencyKey: string; retryAt: number },
+  ): Promise<void> {
     const userId = requireUserId();
     for (const session of sessions) await flushNoteFor(session.id);
     await serializedWrite(async () => {
@@ -475,14 +489,16 @@ export const useOfflineStore = defineStore("offline", () => {
               userId,
               kind: "stop",
               sessionId: link?.id ?? session.id,
-              runId: link?.runId ?? session.runId,
+              runId: session.runId ?? link?.runId ?? null,
               taskId: session.task.id,
               taskTitle: session.task.title,
               projectId: session.task.projectId,
               startedAt: session.startedAt,
               stoppedAt,
               note: session.note,
-              idempotencyKey: crypto.randomUUID(),
+              idempotencyKey: sent?.idempotencyKey ?? crypto.randomUUID(),
+              attempted: sent !== undefined,
+              retryAt: sent?.retryAt,
               createdAt: nextTimestamp(all.at(-1)?.createdAt),
               status: "pending",
             };
@@ -490,7 +506,7 @@ export const useOfflineStore = defineStore("offline", () => {
           }
           return { result: undefined, put };
         },
-        sessions.map((item) => item.id).filter(isLocalId),
+        sessions.map((item) => item.id),
       );
       for (const session of sessions) if (isLocalId(session.id)) setLiveNote(session.id, null);
       await queueUpdated(userId);
@@ -502,14 +518,14 @@ export const useOfflineStore = defineStore("offline", () => {
     await reloadQueueFromDb();
     storageError.value = false;
     broadcastQueueChange(userId);
-    if (isOnline.value && !authPaused.value && !retryTimer) void flushQueue();
+    if (isOnline.value && !authPaused.value) void flushQueue();
   }
 
   async function enqueueCreate(
     task: TaskInfo,
     data: { startedAt: string; endedAt: string; note: string },
     idempotencyKey: string = crypto.randomUUID(),
-    attempted = false,
+    retryAt?: number,
   ): Promise<CreateQueueRecord> {
     const userId = requireUserId();
     return serializedWrite(async () => {
@@ -525,7 +541,8 @@ export const useOfflineStore = defineStore("offline", () => {
         endedAt: data.endedAt,
         note: data.note,
         idempotencyKey,
-        attempted,
+        attempted: retryAt !== undefined,
+        retryAt,
         createdAt: nextTimestamp(),
         status: "pending",
       };
@@ -541,7 +558,7 @@ export const useOfflineStore = defineStore("offline", () => {
     changes: Pick<UpdateSessionBody, "startedAt" | "endedAt" | "note">,
     fieldEditedAt: SessionFieldEditedAt,
     idempotencyKey: string = crypto.randomUUID(),
-    retryAfterMs?: number,
+    retryAt?: number,
   ): Promise<void> {
     const userId = requireUserId();
     await serializedWrite(async () => {
@@ -564,7 +581,12 @@ export const useOfflineStore = defineStore("offline", () => {
             (item) =>
               (item.kind === "stop" || item.kind === "edit") && item.sessionId === sessionId,
           );
-          if (previous?.kind === "edit" && !previous.attempted && previous.status === "pending") {
+          if (
+            retryAt === undefined &&
+            previous?.kind === "edit" &&
+            !previous.attempted &&
+            previous.status === "pending"
+          ) {
             const merged: EditQueueRecord = {
               ...previous,
               changes: { ...previous.changes, ...changes },
@@ -587,17 +609,15 @@ export const useOfflineStore = defineStore("offline", () => {
             changes,
             fieldEditedAt,
             idempotencyKey,
+            attempted: retryAt !== undefined,
+            retryAt,
             createdAt: nextTimestamp(all.at(-1)?.createdAt),
             status: "pending",
           };
           return { result: undefined, put: [edit] };
         },
-        isLocalId(session.id) ? [session.id] : [],
+        [session.id],
       );
-      if (retryAfterMs !== undefined && isOnline.value) {
-        temporaryError.value = true;
-        scheduleRetry(retryAfterMs);
-      }
       await queueUpdated(userId);
     });
   }
@@ -669,11 +689,12 @@ export const useOfflineStore = defineStore("offline", () => {
       temporaryError.value = false;
       const outcome = await runQueueSync(
         userId,
-        reloadQueueFromDb,
+        () => reloadQueueFromDb(true),
         () => ownerUserId.value === userId && !authPaused.value,
+        backoffMs(retryAttempt),
       );
       if (ownerUserId.value !== userId) return;
-      await reloadQueueFromDb();
+      await reloadQueueFromDb(true);
       if (outcome.unauthorized) {
         pauseForUnauthorized();
         temporaryError.value = false;
@@ -776,7 +797,6 @@ export const useOfflineStore = defineStore("offline", () => {
     openUnsentDialog,
     closeUnsentDialog,
     enqueueStart,
-    enqueueStop,
     enqueueStopAll,
     enqueueCreate,
     enqueueEdit,

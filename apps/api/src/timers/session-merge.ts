@@ -42,6 +42,7 @@ export async function mergeNeighbours(
   const note = mergedNote(chain);
   if (note.length > SESSION_NOTE_MAX_LENGTH) return row;
   const restIds = chain.slice(1).map(({ id }) => id);
+  write.mergedSessionIds = restIds;
   const noteEditedAt = latestDate(chain.map((entry) => entry.noteEditedAt));
   let offset = 0;
   for (const entry of chain) {

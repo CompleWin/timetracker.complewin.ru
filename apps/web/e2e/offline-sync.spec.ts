@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
 import {
   addLocalSession,
   afternoonZone,
@@ -8,7 +8,14 @@ import {
   weekdayDateRu,
 } from "./helpers/afternoon.ts";
 import { openAccountMenu } from "./helpers/account-menu.ts";
-import { activeTimers, createTask, listTasks, setTimeZone, startTimer } from "./helpers/api.ts";
+import {
+  activeTimers,
+  createTask,
+  listTasks,
+  setTimeZone,
+  startTimer,
+  type Session,
+} from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { clockIn, expectClockTicks, readClockSec } from "./helpers/clock.ts";
 import {
@@ -20,11 +27,14 @@ import {
   expectQueueBanner,
   getTaskSessionsWithDuration,
   getTaskWithTotal,
+  openUnsentDialog,
+  STATUS_FAILED,
   STATUS_OFFLINE_SAVED,
   STATUS_RETRY,
   STATUS_SENDING,
   stopTaskTimer,
   SYNC_TIMEOUT_MS,
+  unsentItem,
   waitRealMs,
 } from "./helpers/offline-queue.ts";
 import {
@@ -69,10 +79,53 @@ function utcIso(time: string): string {
   return new Date(localIso(ZONE, time)).toISOString();
 }
 
+async function startTimerAt(page: Page, taskId: string, time: string): Promise<Session> {
+  const url = new URL(`/api/tasks/${taskId}/start`, page.url());
+  const response = await page.request.post(url.href, { data: { startedAt: utcIso(time) } });
+  expect(response.status()).toBe(201);
+  const { session } = (await response.json()) as { session: Session };
+  return session;
+}
+
 async function loginBothDevices(page: Page, secondDevice: Page): Promise<void> {
   const user = await loginAs(page);
   await setTimeZone(page, ZONE.timezoneId);
   await loginAs(secondDevice, user);
+}
+
+async function confirmBeforeNextRead(
+  page: Page,
+  context: BrowserContext,
+  method: "POST" | "PATCH",
+  paths: string[],
+  status: 200 | 201,
+): Promise<string> {
+  await page.evaluate(() => {
+    const fetchFromNetwork = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (
+        request.method === "GET" &&
+        url.origin === location.origin &&
+        url.pathname.startsWith("/api/")
+      ) {
+        return new Promise<Response>(() => {});
+      }
+      return fetchFromNetwork(input, init);
+    };
+  });
+  const confirmation = page.waitForResponse(
+    (response) =>
+      response.request().method() === method && paths.includes(new URL(response.url()).pathname),
+  );
+  await context.setOffline(false);
+  const response = await confirmation;
+  expect(response.status()).toBe(status);
+  const { session } = (await response.json()) as { session: { id: string } };
+  await expectNoQueueBanner(page);
+  await context.setOffline(true);
+  return session.id;
 }
 
 test.describe("Разрешение конфликтов с двух устройств", () => {
@@ -278,6 +331,109 @@ test.describe("Разрешение конфликтов с двух устро�
       { id: running.id, endedAt: utcIso("10:18") },
     ]);
   });
+
+  test("17. отклонённая правка начала видна сразу, а независимая остановка сохраняется с исходным началом", async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const anki = await createTask(page, { title: "Anki" });
+    const running = await startTimerAt(page, anki.id, "10:00");
+    await page.goto("/");
+    const originalBlock = sessionBlock(page, anki.title, "10:00–идёт");
+    const stop = stopTimerButton(runningNow(page), anki.title);
+    await expect(originalBlock).toBeVisible();
+    await expect(stop).toBeVisible();
+
+    await context.setOffline(true);
+    await originalBlock.click();
+    const form = dialog(page, "Сессия");
+    await field(form, "Начало").fill(localInput(ZONE, "09:15"));
+    await button(form, "Сохранить").click();
+    await expect(form).toBeHidden();
+    await expect(sessionBlock(page, anki.title, "09:15–идёт")).toBeVisible();
+
+    const beforeStop = Date.now();
+    await stop.click();
+    await expect(runningNow(page)).toHaveCount(0);
+    const afterStop = Date.now();
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+    const conflict = await addLocalSession(secondDevice, ZONE, anki.id, {
+      start: "09:30",
+      end: "09:45",
+    });
+
+    await context.setOffline(false);
+    await expectQueueBanner(page, STATUS_FAILED);
+    await expect
+      .poll(() => getTaskSessionsWithDuration(secondDevice, anki.id), { timeout: SYNC_TIMEOUT_MS })
+      .toMatchObject([
+        { id: running.id, startedAt: utcIso("10:00"), endedAt: expect.any(String) },
+        { id: conflict.id, startedAt: utcIso("09:30"), endedAt: utcIso("09:45") },
+      ]);
+    const [stopped] = await getTaskSessionsWithDuration(secondDevice, anki.id);
+    const endedAt = Date.parse(stopped?.endedAt ?? "");
+    expect(endedAt).toBeGreaterThanOrEqual(beforeStop - 1_000);
+    expect(endedAt).toBeLessThanOrEqual(afterStop + 1_000);
+    await expect(
+      page.getByRole("button", { name: /^Изменить сессию Anki, 10:00–\d/ }),
+    ).toBeVisible();
+
+    const modal = await openUnsentDialog(page);
+    const item = unsentItem(modal, anki.title);
+    await expect(item).toBeVisible();
+    await button(item, "Отменить изменение").click();
+    await button(dialog(page, "Отменить изменение?"), "Отменить изменение").click();
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(secondDevice, anki.id)).toMatchObject([
+      { id: running.id, startedAt: utcIso("10:00"), endedAt: stopped?.endedAt },
+      { id: conflict.id },
+    ]);
+  });
+
+  test("20. ручная сессия перед идущим таймером объединяется с ним, заметка сохраняется, удалённая сессия не возвращается", async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const anki = await createTask(page, { title: "Anki" });
+    const removed = await addLocalSession(page, ZONE, anki.id, { start: "08:00", end: "08:30" });
+    await startTimerAt(page, anki.id, "10:00");
+    await page.goto("/");
+    await expect(sessionBlock(page, anki.title, "08:00–08:30")).toBeVisible();
+    await expect(sessionBlock(page, anki.title, "10:00–идёт")).toBeVisible();
+    const noteButton = button(runningNow(page), "Написать заметку: Anki");
+    await expect(noteButton).toBeVisible();
+
+    await context.setOffline(true);
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: anki.title,
+      start: "09:00",
+      end: "09:59",
+    });
+    await noteButton.click();
+    const note = runningNow(page).getByLabel("Заметка: Anki", { exact: true });
+    await note.fill("Заметка объединённой сессии");
+    await note.press("Enter");
+    await expect(noteButton).toHaveText("Заметка объединённой сессии");
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+    const deletion = await secondDevice.request.delete(
+      new URL(`/api/sessions/${removed.id}`, secondDevice.url()).href,
+    );
+    expect(deletion.status()).toBe(204);
+
+    await context.setOffline(false);
+    await expect
+      .poll(() => getTaskSessionsWithDuration(secondDevice, anki.id), { timeout: SYNC_TIMEOUT_MS })
+      .toMatchObject([
+        { startedAt: utcIso("09:00"), endedAt: null, note: "Заметка объединённой сессии" },
+      ]);
+    await expectNoQueueBanner(page);
+    await expect(sessionBlock(page, anki.title, "09:00–идёт")).toBeVisible();
+    await expect(sessionBlock(page, anki.title, "08:00–08:30")).toHaveCount(0);
+  });
 });
 
 test.describe("Повторное открытие под service worker", () => {
@@ -379,6 +535,119 @@ test.describe("Повторное открытие под service worker", () =>
         { startedAt: utcIso("09:00"), endedAt: utcIso("09:30"), note: "На следующем запуске" },
       ]);
   });
+
+  test("21. подтверждённый запуск и остановка переживают повторное отключение до загрузки данных", async ({
+    page,
+    context,
+  }) => {
+    const anki = await createTask(page, { title: "Anki" });
+    await page.goto("/");
+    await reloadOnceServiceWorkerIsActive(page);
+    expect(await isControlledByServiceWorker(page)).toBe(true);
+    await expectPickerTasksLoaded(page, anki.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+    await context.setOffline(true);
+    await startFromPicker(page, anki.title);
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+    const startedId = await confirmBeforeNextRead(
+      page,
+      context,
+      "POST",
+      [`/api/tasks/${anki.id}/start`],
+      201,
+    );
+    await expect(stopTimerButton(runningNow(page), anki.title)).toBeVisible();
+    await page.close();
+
+    const reopened = await context.newPage();
+    await reopened.goto("/");
+    const stop = stopTimerButton(runningNow(reopened), anki.title);
+    await expect(stop).toBeVisible();
+    await expectClockTicks(clockIn(runningNow(reopened)));
+    await stop.click();
+    await expect(stop).toBeHidden();
+    await expectQueueBanner(reopened, STATUS_OFFLINE_SAVED);
+
+    await confirmBeforeNextRead(
+      reopened,
+      context,
+      "POST",
+      [`/api/sessions/${startedId}/stop`, `/api/tasks/${anki.id}/stop`],
+      200,
+    );
+    await reopened.close();
+
+    const finalPage = await context.newPage();
+    await finalPage.goto("/");
+    const row = finalPage.getByRole("button", {
+      name: /^Изменить сессию Anki, \d{2}:\d{2}–\d{2}:\d{2}$/,
+    });
+    await expect(row).toBeVisible();
+    await expect(runningNow(finalPage)).toHaveCount(0);
+
+    await context.setOffline(false);
+    await expectNoQueueBanner(finalPage);
+    expect(await getTaskSessionsWithDuration(finalPage, anki.id)).toMatchObject([
+      { id: startedId, endedAt: expect.any(String) },
+    ]);
+    expect(await activeTimers(finalPage)).toEqual([]);
+  });
+
+  test("21. подтверждённые ручная сессия и правка переживают отключение до загрузки данных", async ({
+    page,
+    context,
+  }) => {
+    const anki = await createTask(page, { title: "Anki" });
+    await page.goto("/");
+    await reloadOnceServiceWorkerIsActive(page);
+    expect(await isControlledByServiceWorker(page)).toBe(true);
+    await expectPickerTasksLoaded(page, anki.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+    await context.setOffline(true);
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: anki.title,
+      start: "09:00",
+      end: "09:30",
+      note: "Ручной ввод",
+    });
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+    const createdId = await confirmBeforeNextRead(
+      page,
+      context,
+      "POST",
+      [`/api/tasks/${anki.id}/sessions`],
+      201,
+    );
+    await expect(sessionBlock(page, anki.title, "09:00–09:30")).toBeVisible();
+    await page.close();
+
+    const reopened = await context.newPage();
+    await reopened.goto("/");
+    await sessionBlock(reopened, anki.title, "09:00–09:30").click();
+    const form = dialog(reopened, "Сессия");
+    await expect(field(form, "Заметка")).toHaveValue("Ручной ввод");
+    await field(form, "Конец").fill(localInput(ZONE, "09:45"));
+    await field(form, "Заметка").fill("Правка подтверждена");
+    await button(form, "Сохранить").click();
+    await expect(form).toBeHidden();
+    await expectQueueBanner(reopened, STATUS_OFFLINE_SAVED);
+    await confirmBeforeNextRead(reopened, context, "PATCH", [`/api/sessions/${createdId}`], 200);
+    await reopened.close();
+
+    const finalPage = await context.newPage();
+    await finalPage.goto("/");
+    await sessionBlock(finalPage, anki.title, "09:00–09:45").click();
+    const finalForm = dialog(finalPage, "Сессия");
+    await expect(field(finalForm, "Заметка")).toHaveValue("Правка подтверждена");
+    await button(finalForm, "Закрыть").click();
+    await context.setOffline(false);
+    await expectNoQueueBanner(finalPage);
+    expect(await getTaskSessionsWithDuration(finalPage, anki.id)).toMatchObject([
+      { id: createdId, durationSec: 2_700, note: "Правка подтверждена" },
+    ]);
+  });
 });
 
 test.describe("Повторы, потеря ответа и изоляция аккаунтов", () => {
@@ -386,6 +655,60 @@ test.describe("Повторы, потеря ответа и изоляция а�
 
   test.afterEach(async ({ context }) => {
     await context.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("18. «Остановить все» с сетью останавливает только показанные запуски и использует время сервера", async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const anki = await createTask(page, { title: "Anki" });
+    const run = await createTask(page, { title: "Бег" });
+    const initial = await startTimer(page, anki.id);
+    const other = await startTimer(page, run.id);
+    await page.goto("/");
+    const both = region(page, "Сейчас идут · 2");
+    await expect(stopTimerButton(both, anki.title)).toBeVisible();
+    await expect(stopTimerButton(both, run.title)).toBeVisible();
+
+    const releaseRead = deferred();
+    await context.route(urlMatching("/api/timers/active"), async (route) => {
+      await releaseRead.promise;
+      await route.continue();
+    });
+
+    try {
+      await stopTaskTimer(secondDevice, anki.id);
+      const resumed = await startTimer(secondDevice, anki.id);
+      expect(resumed.id).toBe(initial.id);
+      const stoppedOther = page.waitForResponse((response) => {
+        const path = new URL(response.url()).pathname;
+        return (
+          response.request().method() === "POST" &&
+          (path === `/api/sessions/${other.id}/stop` || path === `/api/tasks/${run.id}/stop`)
+        );
+      });
+      await button(both, "Остановить все").click();
+      const response = await stoppedOther;
+      expect(response.status()).toBe(200);
+      const serverNow = await response.headerValue("x-server-now");
+      expect(serverNow).not.toBeNull();
+      releaseRead.resolve();
+
+      await expect
+        .poll(() => activeTimers(secondDevice), { timeout: SYNC_TIMEOUT_MS })
+        .toMatchObject([{ id: resumed.id, taskId: anki.id, endedAt: null }]);
+      expect(await getTaskSessionsWithDuration(secondDevice, run.id)).toMatchObject([
+        { id: other.id, endedAt: serverNow },
+      ]);
+      await expectNoQueueBanner(page);
+      expect(await activeTimers(secondDevice)).toMatchObject([
+        { id: resumed.id, taskId: anki.id, endedAt: null },
+      ]);
+    } finally {
+      releaseRead.resolve();
+    }
   });
 
   test("11. потеря ответа после создания сессии и повторная отправка из двух вкладок создают одну сессию с однократным учётом времени", async ({

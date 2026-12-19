@@ -311,8 +311,7 @@ async function submit({ endedAt, ...edited }: EditedSession): Promise<void> {
   try {
     await api.createSession(task.id, payload, { idempotencyKey });
   } catch (error) {
-    if (!(error instanceof api.NetworkError)) throw error;
-    await offline.enqueueCreate(task, payload, idempotencyKey, true);
+    await offline.enqueueCreate(task, payload, idempotencyKey, api.retryAt(error));
   }
 }
 
@@ -334,8 +333,14 @@ async function saveChanges(session: Session, edited: EditedSession): Promise<voi
   try {
     await api.updateSession(session.id, { ...changes, fieldEditedAt }, { idempotencyKey });
   } catch (error) {
-    if (!(error instanceof api.NetworkError)) throw error;
-    await offline.enqueueEdit(session, task, changes, fieldEditedAt, idempotencyKey);
+    await offline.enqueueEdit(
+      session,
+      task,
+      changes,
+      fieldEditedAt,
+      idempotencyKey,
+      api.retryAt(error),
+    );
   }
 }
 

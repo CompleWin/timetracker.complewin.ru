@@ -43,7 +43,7 @@ export async function startTimer(
   const runId = crypto.randomUUID();
   const resumed = await resumeRecentSession(write, taskId, effectiveStart, runId);
   if (resumed !== undefined) return resumed;
-  const row = { ...newEntry(userId, taskId, effectiveStart), runId };
+  const row = { ...newEntry(userId, taskId, effectiveStart), id: runId, runId };
   statements.push(
     db.insert(timeEntries).values(row),
     db
@@ -77,12 +77,26 @@ export async function stopSession(
   throw notRunning();
 }
 
+export async function stopRun(
+  db: Database,
+  userId: string,
+  runId: string,
+  now: Date,
+): Promise<Session> {
+  const running = and(eq(timeEntries.userId, userId), eq(timeEntries.runId, runId), liveEntries);
+  const [row] = await stopRunningEntries(db, running, now);
+  if (!row) throw notRunning();
+  return sessionChanged(db, row, now);
+}
+
 export async function stopSessionById(
   { db, userId, now, statements }: SessionWrite,
   id: string,
+  expectedRunId?: string,
 ): Promise<TimeEntryRow> {
   const row = await requireEntry(db, userId, id);
-  if (row.endedAt !== null) throw notRunning();
+  if (row.endedAt !== null || (expectedRunId !== undefined && row.runId !== expectedRunId))
+    throw notRunning();
   const endedAt = new Date(Math.max(now.getTime(), row.startedAt.getTime()));
   statements.push(
     db.update(timeEntries).set({ endedAt }).where(ownEntry(userId, id)),

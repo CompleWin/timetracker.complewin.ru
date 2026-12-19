@@ -33,8 +33,7 @@ export async function stopSessionOffline(
   const last = index === runs.length - 1;
   if (target === undefined && (runId !== undefined || runs.length !== 0 || entry.endedAt !== null))
     return entry;
-  if (target?.manual || target?.endedAtEditedAt || (last && entry.endedAtEditedAt !== null))
-    return entry;
+  if (target?.manual || target?.endedAtEditedAt || entry.endedAtEditedAt !== null) return entry;
 
   const end = new Date(
     Math.max(
@@ -84,12 +83,13 @@ async function entryForRun(
 }
 
 function splitEntry(
-  { db, userId, statements }: SessionWrite,
+  write: SessionWrite,
   entry: TimeEntryRow,
   runs: TimerRunRow[],
   index: number,
   end: Date,
 ): TimeEntryRow {
+  const { db, userId, statements } = write;
   const first = runs.slice(0, index + 1);
   const tail = runs.slice(index + 1);
   const target = first.at(-1);
@@ -112,6 +112,7 @@ function splitEntry(
     note: mergedNote(tail),
     noteEditedAt: latestDate(tail.map((run) => run.noteEditedAt)),
   };
+  write.splitSession = second;
   statements.push(
     db.update(timeEntries).set(changes).where(ownEntry(userId, entry.id)),
     db.insert(timeEntries).values(second),

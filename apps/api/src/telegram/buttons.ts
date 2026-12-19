@@ -1,7 +1,7 @@
 import { formatClock, formatDuration, t } from "@stt/shared";
 import { ApiError } from "../http/errors.ts";
 import { requireTask } from "../tasks/tasks.ts";
-import { stopSession } from "../timers/timers.ts";
+import { stopRun } from "../timers/timers.ts";
 import type { BotContext, BotUser } from "./context.ts";
 import { markup, withoutButton } from "./keyboards.ts";
 import { snoozeReminder } from "./reminders.ts";
@@ -9,7 +9,7 @@ import type { CallbackQuery, InlineKeyboard } from "./updates.ts";
 
 type ButtonAction = {
   kind: "stop" | "snooze";
-  sessionId: string;
+  id: string;
 };
 
 type ButtonResult = {
@@ -41,20 +41,20 @@ async function press(
 ): Promise<ButtonResult> {
   const { user } = context;
   if (user === undefined) return alreadyStopped(context);
-  if (action.kind === "snooze") return snooze(context, user, action.sessionId);
+  if (action.kind === "snooze") return snooze(context, user, action.id);
   const current = query.message?.reply_markup?.inline_keyboard ?? [];
-  return stop(context, user, action.sessionId, withoutButton(current, query.data ?? ""));
+  return stop(context, user, action.id, withoutButton(current, query.data ?? ""));
 }
 
 async function stop(
   context: BotContext,
   user: BotUser,
-  sessionId: string,
+  runId: string,
   keyboard: InlineKeyboard,
 ): Promise<ButtonResult> {
   const { db, now, locale } = context;
   try {
-    const session = await stopSession(db, user.id, sessionId, now);
+    const session = await stopRun(db, user.id, runId, now);
     const task = await requireTask(db, user.id, session.taskId);
     const clock = formatClock(session.durationSec);
     return { answer: t(locale, "bot.stopped", { title: task.title, clock }), keyboard };
@@ -80,7 +80,7 @@ function alreadyStopped({ locale }: BotContext): ButtonResult {
 }
 
 function actionOf(data: string | undefined): ButtonAction | undefined {
-  const [, kind, sessionId] = ACTION.exec(data ?? "") ?? [];
-  if ((kind !== "stop" && kind !== "snooze") || sessionId === undefined) return undefined;
-  return { kind, sessionId };
+  const [, kind, id] = ACTION.exec(data ?? "") ?? [];
+  if ((kind !== "stop" && kind !== "snooze") || id === undefined) return undefined;
+  return { kind, id };
 }

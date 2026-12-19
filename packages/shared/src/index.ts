@@ -104,6 +104,7 @@ export {
   sessionOverlapSchema,
   sessionPeriodQuery,
   sessionResponse,
+  type SessionChange,
   sessionSchema,
   sessionsResponse,
   sessionsWithTaskResponse,
