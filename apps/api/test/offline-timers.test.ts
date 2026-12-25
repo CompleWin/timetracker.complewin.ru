@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { api, type TestResponse, type TestSession } from "./harness/api.ts";
 import { expectApiError, expectValidationError } from "./harness/assertions.ts";
 import { atClock, atSecond, clockIso, clockSecondsIso } from "./harness/clock.ts";
+import { db } from "./harness/db.ts";
 import {
   addSession,
   editSession,
@@ -111,6 +112,17 @@ async function resumedAfterTelegramStop(): Promise<BotTaskContext & { resumed: T
 }
 
 describe("runId в объекте Session", () => {
+  it("18. кнопка Telegram останавливает таймер, созданный старым Worker после миграции", async () => {
+    const { session, sender, first } = await botTaskStartedAt10();
+    await db.all("DELETE FROM timer_runs WHERE entry_id = ?", first.id);
+    await db.all("UPDATE time_entries SET run_id = NULL WHERE id = ?", first.id);
+
+    await stopViaTelegram(sender, AT_10_20);
+    expect(await getTimerSession(session, first.id, AT_10_25)).toMatchObject({
+      body: { session: { endedAt: AT_10_20.now, durationSec: 1200 } },
+    });
+  });
+
   it("2. запуск таймера возвращает runId (UUID), ручная сессия возвращает runId: null, поле есть в GET ответах", async () => {
     const { session, task } = await loginWithTask();
     const manual = await addSession(session, task.id, interval("09:00", "09:30"), AT_10_00);

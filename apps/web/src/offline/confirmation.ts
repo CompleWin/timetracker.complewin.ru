@@ -5,9 +5,53 @@ import {
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
-import type { QueueRecord, UserSnapshot } from "./types.ts";
+import type { QueueRecord, TaskDetailSnapshot, UserSnapshot } from "./types.ts";
 
 export type Confirmation = { record: QueueRecord; change: SessionChange };
+
+export function refreshHomeFromTask(
+  snapshot: UserSnapshot,
+  { task, sessions, periodSessions, updatedAt }: TaskDetailSnapshot,
+  period: { from: string; to: string },
+) {
+  const summary = { id: task.id, title: task.title, projectId: task.projectId };
+  const byTime = (a: Session, b: Session) => Date.parse(a.startedAt) - Date.parse(b.startedAt);
+  const activeSessions = snapshot.activeSessions.filter((row) => row.taskId !== task.id);
+  const running = sessions.find((row) => row.endedAt === null);
+  if (running) activeSessions.push({ ...running, task: summary });
+
+  const day = snapshot.lastDay;
+  const today = shiftDay(
+    new Date(updatedAt + snapshot.clockOffsetMs).toISOString(),
+    snapshot.user.timezone,
+    0,
+  );
+  // The task journal is paginated. Only the requested period is complete.
+  const latest = new Map(periodSessions.map((row) => [row.id, row]));
+  for (const row of sessions) latest.set(row.id, { ...row, task: summary });
+  function refresh(rows: SessionWithTask[], from: string, to: string) {
+    const keep = rows.filter(
+      (row) =>
+        row.taskId !== task.id ||
+        (!latest.has(row.id) &&
+          row.endedAt !== null &&
+          (row.startedAt < period.from || row.startedAt >= period.to)),
+    );
+    const current = [...latest.values()].filter(
+      (row) => row.startedAt >= from && row.startedAt < to,
+    );
+    return [...keep, ...current].sort(byTime);
+  }
+  return {
+    tasks: snapshot.tasks.map((item) => (item.id === task.id ? task : item)),
+    activeSessions: activeSessions.sort(byTime),
+    lastDay: day && {
+      ...day,
+      weekSessions: refresh(day.weekSessions, day.from, day.to),
+      todaySessions: refresh(day.todaySessions, today.from, today.to),
+    },
+  };
+}
 
 export function applyConfirmation(
   snapshot: UserSnapshot,

@@ -340,14 +340,12 @@ async function hideGap(gap: HiddenGap): Promise<void> {
 }
 
 function startTask(task: Task): Promise<void> {
-  return changeAndReload(() => startTaskTimer(task, running.value.length));
+  return changeAndReload(() => changeTimer(() => startTaskTimer(task, running.value.length)));
 }
 
-function createAndStart({ title, projectId }: NewTaskRequest): Promise<void> {
-  return changeAndReload(async () => {
-    const task = await api.createTask({ title, projectId });
-    await changeTimer(() => api.startTimer(task.id));
-  });
+async function createAndStart({ title, projectId }: NewTaskRequest): Promise<void> {
+  const task = await api.createTask({ title, projectId });
+  await startTask(task);
 }
 
 function togglePin(task: Task): Promise<void> {
@@ -501,6 +499,7 @@ async function onTaskDeleted(id: string): Promise<void> {
   />
   <TaskDialog
     v-if="dialog?.kind === 'task'"
+    :active-count="running.length"
     :task="dialog.task"
     :projects="activeProjects"
     @close="dialog = null"

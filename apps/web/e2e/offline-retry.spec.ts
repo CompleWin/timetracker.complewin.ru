@@ -8,7 +8,7 @@ import {
   localTime,
   loginInZone,
 } from "./helpers/afternoon.ts";
-import { activeTimers, createTask, startTimer } from "./helpers/api.ts";
+import { activeTimers, createTask, listTasks, startTimer } from "./helpers/api.ts";
 import {
   addManualSessionOnHome,
   deferred,
@@ -20,10 +20,17 @@ import {
   selectTaskInSessionDialog,
   STATUS_OFFLINE_SAVED,
   STATUS_RETRY,
+  STATUS_SENDING,
   stopTaskTimer,
   SYNC_TIMEOUT_MS,
 } from "./helpers/offline-queue.ts";
-import { startFromPicker, startTimerButton, stopTimerButton } from "./helpers/picker.ts";
+import {
+  createTaskInDialog,
+  searchTasks,
+  startFromPicker,
+  startTimerButton,
+  stopTimerButton,
+} from "./helpers/picker.ts";
 import { openTaskPage } from "./helpers/task-page.ts";
 import { sessionBlock } from "./helpers/timeline.ts";
 import { button, dialog, field, island, region, runningNow, textOf } from "./helpers/ui.ts";
@@ -49,7 +56,7 @@ async function retryResponse(route: Route, status: 429 | 503, seconds: number): 
 
 async function failFirst(
   context: BrowserContext,
-  paths: string[],
+  paths: string[] | RegExp,
   method: "POST" | "PATCH",
   status: 429 | 503,
   seconds = RETRY_DELAY_SEC,
@@ -57,7 +64,7 @@ async function failFirst(
   const attempts: number[] = [];
   let deadline = 0;
   await context.route(
-    (url) => paths.includes(url.pathname),
+    (url) => (paths instanceof RegExp ? paths.test(url.pathname) : paths.includes(url.pathname)),
     async (route) => {
       if (route.request().method() !== method) {
         await route.continue();
@@ -87,6 +94,110 @@ async function fillManualSession(form: Locator, note: string): Promise<void> {
   await field(form, "Заметка").fill(note);
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
+}
+
+for (const source of ["поиск", "диалог"] as const) {
+  test(`19. ${source}: после создания задачи и 503 повторяется только запуск`, async ({
+    page,
+    context,
+  }) => {
+    await page.goto("/");
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+    const retry = await failFirst(context, /^\/api\/tasks\/[^/]+\/start$/, "POST", 503);
+    if (source === "поиск") {
+      await searchTasks(page, "Anki");
+      await button(page, "Создать «Anki»").click();
+    } else {
+      await createTaskInDialog(page, "Anki", "Без проекта");
+    }
+    await expectQueueBanner(page, STATUS_RETRY);
+    await expect(stopTimerButton(runningNow(page), "Anki")).toBeVisible();
+    await retry.expectOneRetry();
+    await expectNoQueueBanner(page);
+    const tasks = await listTasks(page);
+    expect(tasks).toMatchObject([{ title: "Anki" }]);
+    expect(await activeTimers(page)).toMatchObject([{ taskId: tasks[0]?.id }]);
+  });
+}
+
+test("4. изменение конца первой сессии после сдвига второй сохраняет обе сессии и 149 минут", async ({
+  page,
+  context,
+}) => {
+  const task = await createTask(page, { title: "Anki" });
+  const first = await addLocalSession(page, ZONE, task.id, { start: "08:00", end: "09:00" });
+  const second = await addLocalSession(page, ZONE, task.id, { start: "10:00", end: "11:00" });
+  await page.goto("/");
+  await expect(sessionBlock(page, task.title, "08:00–09:00")).toBeVisible();
+  await expect(sessionBlock(page, task.title, "10:00–11:00")).toBeVisible();
+  await context.setOffline(true);
+  for (const [range, label, value] of [
+    ["08:00–09:00", "Заметка", "План"],
+    ["10:00–11:00", "Начало", localInput(ZONE, "10:30")],
+    ["08:00–09:00", "Конец", localInput(ZONE, "09:59")],
+  ] as const) {
+    await sessionBlock(page, task.title, range).click();
+    const form = dialog(page, "Сессия");
+    await field(form, label).fill(value);
+    await button(form, "Сохранить").click();
+    await expect(form).toBeHidden();
+  }
+  await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+  await context.setOffline(false);
+  await expectNoQueueBanner(page);
+  expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([
+    { id: second.id, durationSec: 1800 },
+    { id: first.id, note: "План", durationSec: 7140 },
+  ]);
+});
+
+test("5. редактор таймера открывает заметку из диалога сессии до отправки", async ({
+  page,
+  context,
+}) => {
+  const task = await createTask(page, { title: "Anki" });
+  await startTimer(page, task.id);
+  await page.goto("/");
+  const edit = page.getByRole("button", { name: /^Изменить сессию Anki, / });
+  const opener = button(runningNow(page), "Написать заметку: Anki");
+  await expect(edit).toBeVisible();
+  await expect(opener).toBeVisible();
+  await context.setOffline(true);
+  await edit.click();
+  const form = dialog(page, "Сессия");
+  await field(form, "Заметка").fill("Из диалога");
+  await button(form, "Сохранить").click();
+  await expect(opener).toHaveText("Из диалога");
+  await opener.click();
+  await expect(runningNow(page).getByLabel("Заметка: Anki")).toHaveValue("Из диалога");
+});
+
+for (const action of ["запуск", "остановка"] as const) {
+  test(`21. ${action} на странице задачи виден на главной без сети`, async ({ page, context }) => {
+    const task = await createTask(page, { title: "Anki" });
+    const start = action === "запуск";
+    if (!start) await startTimer(page, task.id);
+    await page.goto("/");
+    if (start) {
+      await expectPickerTasksLoaded(page, task.title);
+      await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+    } else {
+      await expect(stopTimerButton(runningNow(page), task.title)).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Изменить сессию Anki, / })).toBeVisible();
+    }
+    await openTaskPage(page, task);
+    await (start ? startTimerButton : stopTimerButton)(page, task.title).click();
+    await expect((start ? stopTimerButton : startTimerButton)(page, task.title)).toBeVisible();
+    await context.setOffline(true);
+    await page.getByRole("link", { name: "Трекер", exact: true }).click();
+    await expect(island(page, "Сводка за сегодня")).toBeVisible();
+    await expect(stopTimerButton(runningNow(page), task.title)).toHaveCount(start ? 1 : 0);
+    await expect(
+      page.getByRole("button", {
+        name: start ? /^Изменить сессию Anki, .*–идёт$/ : /^Изменить сессию Anki, .*–\d\d:\d\d$/,
+      }),
+    ).toBeVisible();
+  });
 }
 
 for (const location of ["главная", "страница задачи"] as const) {
@@ -272,6 +383,59 @@ test("19. «Остановить все» повторяет только зап
       .toSorted(),
   );
   expect(await activeTimers(page)).toEqual([]);
+});
+
+test("22. новая запись другой задачи уходит сразу после прохода с Retry-After", async ({
+  page,
+  context,
+}) => {
+  const first = await createTask(page, { title: "Anki" });
+  const second = await createTask(page, { title: "Бег" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, first.title, second.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+  await context.setOffline(true);
+  await startFromPicker(page, first.title);
+  await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+
+  // Hold the first sync after its last read, before the store schedules the retry.
+  const release = deferred();
+  let finishing = false;
+  await page.exposeFunction("holdSyncResult", async () => {
+    finishing = true;
+    await release.promise;
+  });
+  await page.evaluate(() => {
+    const locks = navigator.locks;
+    const request = locks.request;
+    locks.request = new Proxy(request, {
+      async apply(target, receiver, args) {
+        const result = await Reflect.apply(target, receiver, args);
+        locks.request = request;
+        await (
+          window as Window & typeof globalThis & { holdSyncResult: () => Promise<void> }
+        ).holdSyncResult();
+        return result;
+      },
+    });
+  });
+  const retry = await failFirst(context, [`/api/tasks/${first.id}/start`], "POST", 429, 30);
+  try {
+    await context.setOffline(false);
+    await expect.poll(() => finishing).toBe(true);
+    await context.setOffline(true);
+    await startFromPicker(page, second.title);
+    await expect(stopTimerButton(region(page, "Сейчас идут · 2"), second.title)).toBeVisible();
+    await context.setOffline(false);
+    await expectQueueBanner(page, STATUS_SENDING);
+  } finally {
+    release.resolve();
+  }
+  await expect
+    .poll(() => activeTimers(page), { timeout: SYNC_TIMEOUT_MS })
+    .toMatchObject([{ taskId: second.id }]);
+  expect(Date.now()).toBeLessThan(retry.deadline());
+  await expectQueueBanner(page, STATUS_RETRY);
 });
 
 test("22. перезагрузка сохраняет паузу Retry-After и очередь отправляется один раз", async ({
@@ -657,7 +821,15 @@ test.describe("Повторная отправка и сверка офлайн-
     await expect(stopTimerButton(runningNow(page), serverTask.title)).toBeVisible();
     await expectPickerTasksLoaded(page, localTask.title);
 
-    const retry = await failFirst(context, [`/api/tasks/${localTask.id}/start`], "POST", 429, 4);
+    const localRequests: string[] = [];
+    const startPath = `/api/tasks/${localTask.id}/start`;
+    const createPath = `/api/tasks/${localTask.id}/sessions`;
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && [startPath, createPath].includes(path))
+        localRequests.push(path);
+    });
+    const retry = await failFirst(context, [startPath, createPath], "POST", 429, 4);
     await startFromPicker(page, localTask.title);
     await expectQueueBanner(page, STATUS_RETRY);
     const timers = region(page, "Сейчас идут · 2");
@@ -685,7 +857,10 @@ test.describe("Повторная отправка и сверка офлайн-
 
     await expectNoQueueBanner(page);
     await retry.expectOneRetry();
+    expect(localRequests).toEqual([startPath, createPath]);
     expect(await activeTimers(page)).toHaveLength(0);
-    expect(await getTaskSessionsWithDuration(page, localTask.id)).toHaveLength(1);
+    expect(await getTaskSessionsWithDuration(page, localTask.id)).toMatchObject([
+      { endedAt: expect.any(String) },
+    ]);
   });
 });

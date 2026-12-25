@@ -34,6 +34,7 @@ export function applyLocalEdit(
       projectId: existing.projectId,
       startedAt,
       endedAt: changes.endedAt,
+      retryAt: existing.retryAt,
       note,
       idempotencyKey: crypto.randomUUID(),
       createdAt: existing.createdAt,

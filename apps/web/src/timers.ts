@@ -1,12 +1,7 @@
 import { elapsedSec, type Session, type SessionWithTask, type Task } from "@stt/shared";
 import * as api from "./api.ts";
 import { isOnline } from "./connection.ts";
-import {
-  changesTaskTimeline,
-  isLocalId,
-  StorageWriteError,
-  type QueueRecord,
-} from "./offline/types.ts";
+import { isLocalId, StorageWriteError, type QueueRecord } from "./offline/types.ts";
 import { serverNowMs } from "./server-clock.ts";
 import { useOfflineStore } from "./stores/offline.ts";
 
@@ -32,20 +27,18 @@ export async function startTaskTimer(task: Task, activeCount: number): Promise<v
   const offline = useOfflineStore();
   const startedAt = new Date(serverNowMs()).toISOString();
   await persistTimerAction(async () => {
-    if (
-      !isOnline.value ||
-      offline.pending.some((item) => item.taskId === task.id && changesTaskTimeline(item))
-    ) {
+    if (!isOnline.value || offline.hasPendingSessionChange(task.id)) {
       await offline.enqueueStart(task, startedAt, activeCount);
       return;
     }
     const idempotencyKey = crypto.randomUUID();
     try {
-      await changeTimer(() => api.startTimer(task.id, undefined, { idempotencyKey }));
+      await api.startTimer(task.id, undefined, { idempotencyKey });
     } catch (error) {
       await offline.enqueueStart(task, startedAt, activeCount, {
         idempotencyKey,
         retryAt: api.retryAt(error),
+        attempted: !(error instanceof api.HttpError && error.status === 429),
       });
     }
   });

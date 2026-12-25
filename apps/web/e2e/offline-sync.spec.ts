@@ -5,6 +5,7 @@ import {
   localDateRu,
   localInput,
   localIso,
+  localTime,
   loginInZone,
   weekdayDateRu,
 } from "./helpers/afternoon.ts";
@@ -132,6 +133,99 @@ async function confirmBeforeNextRead(
 }
 
 test.describe("Разрешение конфликтов с двух устройств", () => {
+  test("17. после онлайн-остановки отклонённая правка начала показывает фактический конец", async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const task = await createTask(page, { title: "Anki" });
+    await startTimerAt(page, task.id, "10:00");
+    await page.goto("/");
+    const block = sessionBlock(page, task.title, "10:00–идёт");
+    const stop = stopTimerButton(runningNow(page), task.title);
+    await expect(block).toBeVisible();
+    await expect(stop).toBeVisible();
+    await context.setOffline(true);
+    await block.click();
+    const form = dialog(page, "Сессия");
+    await field(form, "Начало").fill(localInput(ZONE, "09:00"));
+    await button(form, "Сохранить").click();
+    await expect(form).toBeHidden();
+    await addLocalSession(secondDevice, ZONE, task.id, { start: "09:15", end: "09:45" });
+    await context.setOffline(false);
+    await expectQueueBanner(page, STATUS_FAILED);
+    await expect(block).toBeVisible();
+    await stop.click();
+    await expect(stop).toBeHidden();
+    const [stopped] = await getTaskSessionsWithDuration(secondDevice, task.id);
+    const end = localTime(ZONE, stopped?.endedAt ?? "");
+    await expect(sessionBlock(page, task.title, `10:00–${end}`)).toBeVisible();
+    const modal = await openUnsentDialog(page);
+    await button(modal, `Сохранить 09:00–${end}`).click();
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(secondDevice, task.id)).toMatchObject([
+      { startedAt: utcIso("09:00"), endedAt: stopped?.endedAt },
+    ]);
+  });
+
+  test("20. автосохранение во время слияния отправляет заметку по новому ID", async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const task = await createTask(page, { title: "Anki" });
+    const old = await startTimerAt(page, task.id, "10:00");
+    await page.goto("/");
+    const opener = button(runningNow(page), "Написать заметку: Anki");
+    await expect(opener).toBeVisible();
+    await expect(sessionBlock(page, task.title, "10:00–идёт")).toBeVisible();
+    const release = deferred();
+    let attempts = 0;
+    let merged = false;
+    const patches: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PATCH") patches.push(new URL(request.url()).pathname);
+    });
+    await context.route(urlMatching(`/api/tasks/${task.id}/sessions`), async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      if (++attempts === 1) {
+        await route.fulfill({
+          status: 429,
+          headers: { "retry-after": "2" },
+          json: { error: { code: "rate_limited", message: "Retry later" } },
+        });
+        return;
+      }
+      const response = await route.fetch();
+      merged = true;
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    try {
+      await addManualSessionOnHome(page, ZONE, {
+        taskTitle: task.title,
+        start: "09:00",
+        end: "09:59",
+      });
+      await expectQueueBanner(page, STATUS_RETRY);
+      await expect.poll(() => merged, { timeout: SYNC_TIMEOUT_MS }).toBe(true);
+      await opener.click();
+      const field = runningNow(page).getByLabel("Заметка: Anki", { exact: true });
+      await field.fill("План");
+      await field.press("Enter");
+      await expect(opener).toHaveText("План");
+    } finally {
+      release.resolve();
+    }
+    await expectNoQueueBanner(page);
+    const rows = await getTaskSessionsWithDuration(secondDevice, task.id);
+    expect(rows).toMatchObject([{ startedAt: utcIso("09:00"), endedAt: null, note: "План" }]);
+    expect(rows[0]?.id).not.toBe(old.id);
+    expect(patches).toEqual([`/api/sessions/${rows[0]?.id}`]);
+  });
+
   test("6. остановка без сети раньше, чем на втором устройстве: после подключения остаётся более ранний конец", async ({
     page,
     context,

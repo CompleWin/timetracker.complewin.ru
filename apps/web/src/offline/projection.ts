@@ -296,20 +296,13 @@ export function toUnsentView(
   }
   const attempted = record.failure?.overlap?.attempted;
   const serverSession = sessionsById?.get(record.sessionId);
+  const base = serverSession ?? attempted;
   return {
     ...common,
-    startedAt:
-      attempted?.startedAt ??
-      record.changes.startedAt ??
-      serverSession?.startedAt ??
-      record.baseStartedAt,
-    endedAt:
-      attempted !== undefined
-        ? attempted.endedAt
-        : record.resume
-          ? null
-          : (record.changes.endedAt ??
-            (serverSession !== undefined ? serverSession.endedAt : record.baseEndedAt)),
+    startedAt: record.changes.startedAt ?? base?.startedAt ?? record.baseStartedAt,
+    endedAt: record.resume
+      ? null
+      : (record.changes.endedAt ?? (base ? base.endedAt : record.baseEndedAt)),
     note: record.changes.note ?? serverSession?.note ?? record.baseNote,
   };
 }

@@ -25,6 +25,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
   let pendingSave: ReturnType<typeof setTimeout> | undefined;
   let inFlightCount = 0;
   let editedAt: string;
+  let pendingAtInput = false;
 
   const unregister = offline.registerNoteFlusher(initial.id, flush);
 
@@ -41,6 +42,8 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
       return;
     }
     editedAt = new Date(serverNowMs()).toISOString();
+    // The merge may finish during the debounce and unmount this timer.
+    pendingAtInput = offline.hasPendingSessionChange(session.taskId, session.id);
     offline.setLiveNote(session.id, text);
     pendingSave = setTimeout(() => {
       void save();
@@ -64,7 +67,6 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
     if (
       pendingSave !== undefined ||
       inFlightCount > 0 ||
-      offline.hasPendingNote(session.id) ||
       offline.liveNotes[session.id] !== undefined ||
       text === savedText
     ) {
@@ -129,7 +131,12 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
 
     inFlightCount += 1;
     try {
-      if (!isOnline.value || isLocalId(session.id) || offline.hasPendingNote(session.id)) {
+      if (
+        !isOnline.value ||
+        isLocalId(session.id) ||
+        pendingAtInput ||
+        offline.hasPendingSessionChange(session.taskId, session.id)
+      ) {
         await saveOffline();
         return;
       }

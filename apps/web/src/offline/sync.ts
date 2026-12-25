@@ -108,12 +108,14 @@ async function syncUserQueue(
 
   while (isOwner()) {
     const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
-      // Any pending interval change on a task can affect server overlap or running-timer checks
-      // for subsequent time-changing records of that same task.
+      // An earlier change may affect overlap checks or merge a note's target session.
       const blockedTasks = new Set<string>();
       const next = pendingRecords(records).find((item) => {
         const changesTime = changesTaskTimeline(item);
-        const taskBlocked = blockedTasks.has(item.taskId);
+        if (item.retryAt !== undefined && item.retryAt > Date.now()) {
+          blockedTargets.add(targetOf(item));
+          nextRetry = Math.min(nextRetry, item.retryAt);
+        }
         if (blockedTargets.has(targetOf(item))) {
           if (changesTime) blockedTasks.add(item.taskId);
           return false;
@@ -122,20 +124,14 @@ async function syncUserQueue(
           if (changesTime) blockedTasks.add(item.taskId);
           return false;
         }
-        if (changesTime && taskBlocked) return false;
-        return true;
+        return !blockedTasks.has(item.taskId);
       });
       if (next === undefined || next.attempted) return { result: next };
-      const claimed = { ...next, attempted: true };
-      return { result: claimed, put: [claimed] };
+      // Remember whether an earlier attempt may already have succeeded.
+      return { result: next, put: [{ ...next, attempted: true }] };
     });
     if (record === undefined || !isOwner()) break;
     const target = targetOf(record);
-    if (record.retryAt !== undefined && record.retryAt > Date.now()) {
-      blockedTargets.add(target);
-      nextRetry = Math.min(nextRetry, record.retryAt);
-      continue;
-    }
     const step = await deliverRecord(record);
     if (step.kind === "unauthorized") {
       return {
@@ -151,7 +147,13 @@ async function syncUserQueue(
         const current = records.find(
           (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
         );
-        return { result: undefined, put: current ? [{ ...current, retryAt }] : [] };
+        if (!current) return { result: undefined };
+        if (current.kind === "start" && !record.attempted && step.rateLimited) {
+          // A first 429 rules out a created timer. Fold edits made during the request too.
+          const { local, remove } = foldLocalChanges(current, records);
+          return { result: undefined, put: [{ ...local, attempted: false, retryAt }], remove };
+        }
+        return { result: undefined, put: [{ ...current, retryAt }] };
       });
       blockedTargets.add(target);
       nextRetry = Math.min(nextRetry, retryAt);
@@ -178,7 +180,7 @@ async function syncUserQueue(
 type DeliveryStep =
   | { kind: "done" }
   | { kind: "unauthorized" }
-  | { kind: "temporary"; retryAfterMs?: number }
+  | { kind: "temporary"; retryAfterMs?: number; rateLimited?: boolean }
   | { kind: "failed"; failure: QueueFailure };
 
 async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
@@ -317,6 +319,28 @@ async function confirmRecord(record: QueueRecord, change: SessionChange): Promis
   });
 }
 
+function foldLocalChanges(record: StartQueueRecord | CreateQueueRecord, records: QueueRecord[]) {
+  let local = record;
+  const remove: string[] = [];
+  for (const item of records) {
+    if (
+      (item.kind === "edit" || item.kind === "stop") &&
+      item.sessionId === record.localSessionId
+    ) {
+      local =
+        item.kind === "edit"
+          ? applyLocalEdit(local, item.changes, item.fieldEditedAt)
+          : applyLocalEdit(
+              local,
+              { endedAt: endedAfterStart(local.startedAt, item.stoppedAt) },
+              {},
+            );
+      remove.push(item.id);
+    }
+  }
+  return { local, remove };
+}
+
 async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise<void> {
   await changeQueue(record.userId, (records) => {
     if (
@@ -325,26 +349,12 @@ async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise
       )
     )
       return { result: undefined };
-    const remove: string[] = [];
+    let remove: string[] = [];
     let rejected = record;
     if (record.kind === "start" || record.kind === "create") {
-      let local = record;
-      for (const item of records) {
-        if (
-          (item.kind === "edit" || item.kind === "stop") &&
-          item.sessionId === record.localSessionId
-        ) {
-          local =
-            item.kind === "edit"
-              ? applyLocalEdit(local, item.changes, item.fieldEditedAt)
-              : applyLocalEdit(
-                  local,
-                  { endedAt: endedAfterStart(local.startedAt, item.stoppedAt) },
-                  {},
-                );
-          remove.push(item.id);
-        }
-      }
+      const folded = foldLocalChanges(record, records);
+      const local = folded.local;
+      remove = folded.remove;
       if (
         remove.length > 0 &&
         failure.code !== "task_archived" &&
@@ -412,7 +422,11 @@ function classifyError(error: unknown): DeliveryStep {
   if (!(error instanceof api.HttpError)) return { kind: "temporary" };
   if (error.status === 401) return { kind: "unauthorized" };
   if (error.status === 429 || error.status >= 500) {
-    return { kind: "temporary", retryAfterMs: error.retryAfterMs };
+    return {
+      kind: "temporary",
+      retryAfterMs: error.retryAfterMs,
+      rateLimited: error.status === 429,
+    };
   }
   return {
     kind: "failed",

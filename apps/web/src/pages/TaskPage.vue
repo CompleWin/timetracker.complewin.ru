@@ -35,7 +35,7 @@ import {
 import { serverNowMs, useServerNow } from "../server-clock.ts";
 import { useOfflineStore } from "../stores/offline.ts";
 import { useSessionStore } from "../stores/session.ts";
-import { startTaskTimer, stopTimers } from "../timers.ts";
+import { changeTimer, startTaskTimer, stopTimers } from "../timers.ts";
 
 type OpenDialog =
   | { kind: "session"; session?: Session }
@@ -167,6 +167,7 @@ async function load(): Promise<void> {
         loaded.project,
         loaded.sessions,
         loaded.periodSessions,
+        loaded.period,
       );
     }
   } catch (error) {
@@ -180,7 +181,9 @@ async function load(): Promise<void> {
   }
 }
 
-async function fetchPageData(id: string): Promise<TaskPageData> {
+async function fetchPageData(
+  id: string,
+): Promise<TaskPageData & { period: { from: string; to: string } }> {
   const period = periodOf(serverNowMs());
   const from = period[0]?.from ?? "";
   const to = period[period.length - 1]?.to ?? "";
@@ -196,6 +199,7 @@ async function fetchPageData(id: string): Promise<TaskPageData> {
     project: loadedProject,
     sessions: loadedSessions,
     periodSessions: loadedPeriodSessions,
+    period: { from, to },
   };
 }
 
@@ -212,7 +216,7 @@ function activeTimersCount(): number {
 async function startTimer(): Promise<void> {
   const currentTask = task.value;
   if (currentTask === null) return;
-  await changeAndReload(() => startTaskTimer(currentTask, activeTimersCount()));
+  await changeAndReload(() => changeTimer(() => startTaskTimer(currentTask, activeTimersCount())));
 }
 
 async function stopTimer(): Promise<void> {

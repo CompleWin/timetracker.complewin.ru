@@ -4,7 +4,7 @@ import {
   type SessionWithTask,
   type TaskSessionsQuery,
 } from "@stt/shared";
-import { and, asc, desc, eq, gte, isNull, lt, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lt, or, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { tasks, timeEntries, timerRuns } from "../db/schema.ts";
 import { notRunning, validationError } from "../http/errors.ts";
@@ -83,7 +83,12 @@ export async function stopRun(
   runId: string,
   now: Date,
 ): Promise<Session> {
-  const running = and(eq(timeEntries.userId, userId), eq(timeEntries.runId, runId), liveEntries);
+  const running = and(
+    eq(timeEntries.userId, userId),
+    liveEntries,
+    // Older Workers could still create timers without run_id after the migration.
+    or(eq(timeEntries.runId, runId), and(isNull(timeEntries.runId), eq(timeEntries.id, runId))),
+  );
   const [row] = await stopRunningEntries(db, running, now);
   if (!row) throw notRunning();
   return sessionChanged(db, row, now);

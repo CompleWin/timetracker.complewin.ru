@@ -6,6 +6,7 @@ import {
   type Resolution,
 } from "../offline/resolution.ts";
 import { applyLocalEdit, endedAfterStart } from "../offline/local-edit.ts";
+import { refreshHomeFromTask } from "../offline/confirmation.ts";
 import {
   MAX_RUNNING_TIMERS,
   type DayRange,
@@ -40,6 +41,7 @@ import {
 } from "../offline/projection.ts";
 import { broadcastQueueChange, listenQueueChanges, runQueueSync } from "../offline/sync.ts";
 import {
+  changesTaskTimeline,
   isLocalId,
   LOCAL_ID_PREFIX,
   StorageWriteError,
@@ -374,6 +376,7 @@ export const useOfflineStore = defineStore("offline", () => {
     project: Project | null,
     sessions: Session[],
     periodSessions: SessionWithTask[],
+    period: { from: string; to: string },
   ): void {
     if (ownerUserId.value !== user.id) return;
     const base = snapshot.value ?? emptySnapshot(user);
@@ -386,10 +389,11 @@ export const useOfflineStore = defineStore("offline", () => {
     };
     const next: UserSnapshot = {
       ...base,
+      ...refreshHomeFromTask(base, detail, period),
       user,
       clockOffsetMs: getClockOffsetMs(),
       taskDetails: { ...base.taskDetails, [task.id]: detail },
-      updatedAt: Date.now(),
+      updatedAt: detail.updatedAt,
     };
     snapshot.value = next;
     void writeSnapshot(next).catch(() => undefined);
@@ -416,13 +420,11 @@ export const useOfflineStore = defineStore("offline", () => {
     if (remaining.length !== notes.length) liveNotes.value = Object.fromEntries(remaining);
   }
 
-  function hasPendingNote(sessionId: string): boolean {
+  function hasPendingSessionChange(taskId?: string, sessionId?: string): boolean {
     return pending.value.some(
       (record) =>
-        (record.kind === "start" && record.localSessionId === sessionId) ||
-        (record.kind === "edit" &&
-          record.sessionId === sessionId &&
-          record.changes.note !== undefined),
+        (record.taskId === taskId && changesTaskTimeline(record)) ||
+        ((record.kind === "edit" || record.kind === "stop") && record.sessionId === sessionId),
     );
   }
 
@@ -464,7 +466,7 @@ export const useOfflineStore = defineStore("offline", () => {
     task: TaskInfo,
     startedAt: string,
     activeCount: number,
-    sent?: { idempotencyKey: string; retryAt: number },
+    sent?: { idempotencyKey: string; retryAt: number; attempted: boolean },
   ): Promise<StartQueueRecord | null> {
     if (activeCount >= MAX_RUNNING_TIMERS) return null;
     const userId = requireUserId();
@@ -481,7 +483,7 @@ export const useOfflineStore = defineStore("offline", () => {
         note: "",
         noteEditedAt: null,
         idempotencyKey: sent?.idempotencyKey ?? crypto.randomUUID(),
-        attempted: sent !== undefined,
+        attempted: sent?.attempted ?? false,
         retryAt: sent?.retryAt,
         createdAt: nextTimestamp(records.value.at(-1)?.createdAt),
         status: "pending",
@@ -652,13 +654,12 @@ export const useOfflineStore = defineStore("offline", () => {
             return { result: undefined, put: [applyLocalEdit(local, changes, fieldEditedAt)] };
           }
           const sessionId = link?.id ?? session.id;
-          const previous = all.findLast(
-            (item) =>
-              (item.kind === "stop" || item.kind === "edit") && item.sessionId === sessionId,
-          );
+          // An intervening interval change may prevent a merge with a neighbouring session.
+          const previous = all.findLast((item) => item.taskId === task.id);
           if (
             retryAt === undefined &&
             previous?.kind === "edit" &&
+            previous.sessionId === sessionId &&
             !previous.attempted &&
             previous.status === "pending"
           ) {
@@ -745,6 +746,7 @@ export const useOfflineStore = defineStore("offline", () => {
     }
     if (!navigator.onLine) return;
     flushRunning = true;
+    let deferFlush = false;
     try {
       await reloadQueueFromDb();
       if (ownerUserId.value !== userId || authPaused.value) return;
@@ -774,6 +776,7 @@ export const useOfflineStore = defineStore("offline", () => {
         syncVersion.value += 1;
       }
       if (outcome.deferredByLock) {
+        deferFlush = true;
         scheduleRetry(LOCK_RETRY_MS);
         return;
       }
@@ -791,6 +794,7 @@ export const useOfflineStore = defineStore("offline", () => {
     } catch (error) {
       if (!(error instanceof StorageWriteError)) throw error;
       if (ownerUserId.value === userId) {
+        deferFlush = true;
         reportStorageError();
         temporaryError.value = true;
         scheduleRetry(backoffMs(retryAttempt++));
@@ -800,9 +804,7 @@ export const useOfflineStore = defineStore("offline", () => {
       flushRunning = false;
       if (flushQueued) {
         flushQueued = false;
-        if (ownerUserId.value !== null && !retryTimer && !authPaused.value && isOnline.value) {
-          void flushQueue();
-        }
+        if (!deferFlush && isOnline.value) void flushQueue();
       }
     }
   }
@@ -858,7 +860,7 @@ export const useOfflineStore = defineStore("offline", () => {
     saveHomeDay,
     saveTaskDetail,
     setLiveNote,
-    hasPendingNote,
+    hasPendingSessionChange,
     registerNoteFlusher,
     flushNoteFor,
     reportStorageError,

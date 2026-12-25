@@ -1239,6 +1239,15 @@ test("14. остановка локального старта до повтор
   await expect(editStart).toBeHidden();
 
   let startAttempts = 0;
+  const completed: number[] = [];
+  let deadline = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === `/api/tasks/${task.id}/sessions`
+    )
+      completed.push(Date.now());
+  });
   await context.route(urlMatching(`/api/tasks/${task.id}/start`), async (route) => {
     if (route.request().method() !== "POST") {
       await route.continue();
@@ -1246,6 +1255,7 @@ test("14. остановка локального старта до повтор
     }
     startAttempts += 1;
     if (startAttempts === 1) {
+      deadline = Date.now() + 4000;
       await route.fulfill({
         status: 429,
         headers: { "retry-after": "4", "x-server-now": new Date().toISOString() },
@@ -1273,7 +1283,9 @@ test("14. остановка локального старта до повтор
     });
 
     await expectNoQueueBanner(page);
-    expect(startAttempts).toBe(2);
+    expect(startAttempts).toBe(1);
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toBeGreaterThanOrEqual(deadline);
     const sessions = await getTaskSessionsWithDuration(secondDevice, task.id);
     expect(sessions).toHaveLength(2);
     expect(sessions).toEqual(
