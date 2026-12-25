@@ -55,7 +55,7 @@ const scale = computed(() => {
       left: position(time),
       label: formatTime(new Date(time).toISOString(), props.timeZone),
       conflict: common && (time === common.start || time === common.end),
-      seam: !common && time === (a.end <= b.start ? b.start : b.end),
+      seam: !common && (a.end <= b.start ? time === b.start : a.start >= b.end && time === b.end),
     }));
   const deviceDuration = formatDuration(elapsedSec(device.startedAt, a.end), currentLocale());
   return { deviceBar, logBar, zone, labelRight, labelWidth, marks, deviceDuration };

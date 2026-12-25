@@ -109,11 +109,20 @@ async function syncUserQueue(
       // A restart has its own local ID and may already have become a completed interval.
       const waitingForStop = new Set<string>();
       const next = pendingRecords(records).find((item) => {
+        const waitsForStop = waitingForStop.has(item.taskId);
         if (endsTimer(item)) waitingForStop.add(item.taskId);
         if (blockedTargets.has(targetOf(item))) return false;
-        if (item.kind === "start" || item.kind === "create")
-          return !waitingForStop.has(item.taskId);
-        return !isLocalId(item.sessionId);
+        if (item.kind === "start" || item.kind === "create") return !waitsForStop;
+        if (isLocalId(item.sessionId)) return false;
+        if (
+          item.kind === "edit" &&
+          (item.changes.startedAt !== undefined ||
+            item.changes.endedAt !== undefined ||
+            item.resume)
+        ) {
+          return !waitsForStop;
+        }
+        return true;
       });
       if (next === undefined || next.attempted) return { result: next };
       const claimed = { ...next, attempted: true };

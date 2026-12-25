@@ -404,12 +404,7 @@ async function onTaskDeleted(id: string): Promise<void> {
     <AppSkeleton />
   </AppIsland>
   <template v-else>
-    <AppFormError
-      v-if="offline.storageError"
-      dismissible
-      :dismiss-label="t('dialog.close')"
-      @dismiss="offline.dismissStorageError"
-    >
+    <AppFormError v-if="offline.storageError" dismissible @dismiss="offline.dismissStorageError">
       {{ t("offline.storageError") }}
     </AppFormError>
     <LaunchIsland

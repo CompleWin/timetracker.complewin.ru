@@ -59,7 +59,7 @@ watch(draft, (next) => {
 <template>
   <div class="grid gap-3" :class="withDates ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-2'">
     <label v-for="field in fields" :key="field.key" class="min-w-0">
-      <span class="mb-1.5 block text-caps text-fg-subtle uppercase">{{ t(field.label) }}</span>
+      <span class="mb-2 block text-caps text-fg-subtle uppercase">{{ t(field.label) }}</span>
       <span class="relative block">
         <input
           v-model="field.value"
@@ -73,7 +73,7 @@ watch(draft, (next) => {
         />
         <Clock
           v-if="!withDates"
-          :size="16"
+          :size="17"
           class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-fg-subtle"
           aria-hidden="true"
         />
@@ -81,13 +81,13 @@ watch(draft, (next) => {
     </label>
   </div>
   <label class="block">
-    <span class="mb-1.5 block text-caps text-fg-subtle uppercase">{{ t("sessions.note") }}</span>
+    <span class="mb-2 block text-caps text-fg-subtle uppercase">{{ t("sessions.note") }}</span>
     <textarea
       v-model="note"
       :maxlength="SESSION_NOTE_MAX_LENGTH"
       rows="1"
       :placeholder="t('sessions.notePlaceholder')"
-      class="block max-h-40 min-h-[46px] w-full resize-none rounded-field border border-line-strong bg-surface-muted px-3 py-2.5 text-input focus:border-primary [field-sizing:content]"
+      class="field-sizing-content block max-h-40 min-h-[46px] w-full resize-none rounded-field border border-line-strong bg-surface-muted px-3 py-2.5 text-input focus:border-primary"
     />
   </label>
 </template>

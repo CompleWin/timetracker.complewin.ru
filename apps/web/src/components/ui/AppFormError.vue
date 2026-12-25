@@ -5,18 +5,10 @@ import AppIconButton from "./AppIconButton.vue";
 
 type FormErrorPlacement = "field" | "form";
 
-withDefaults(
-  defineProps<{
-    placement?: FormErrorPlacement;
-    dismissible?: boolean;
-    dismissLabel?: string;
-  }>(),
-  {
-    placement: "field",
-    dismissible: false,
-    dismissLabel: undefined,
-  },
-);
+withDefaults(defineProps<{ placement?: FormErrorPlacement; dismissible?: boolean }>(), {
+  placement: "field",
+  dismissible: false,
+});
 const emit = defineEmits<{ dismiss: [] }>();
 
 const { t } = useI18n();
@@ -34,7 +26,7 @@ const DISMISSIBLE_BANNER = `${BANNER} flex items-center gap-2 py-1.5 pr-1.5 pl-4
 <template>
   <p v-if="dismissible" role="alert" :class="DISMISSIBLE_BANNER">
     <span class="min-w-0 flex-1"><slot /></span>
-    <AppIconButton size="sm" :label="dismissLabel ?? t('actions.hide')" @click="emit('dismiss')">
+    <AppIconButton size="sm" :label="t('actions.hide')" @click="emit('dismiss')">
       <X :size="17" aria-hidden="true" />
     </AppIconButton>
   </p>

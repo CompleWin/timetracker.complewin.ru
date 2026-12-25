@@ -6,14 +6,13 @@ import AppIconButton from "./AppIconButton.vue";
 
 const props = defineProps<{
   title: string;
-  size?: "wide" | "large" | "conflict";
+  size?: "wide" | "conflict";
   closeDisabled?: boolean;
 }>();
 const emit = defineEmits<{ close: [] }>();
 
 const widths = {
   wide: "w-[520px]",
-  large: "w-[720px]",
   conflict:
     "w-full max-w-full mt-auto mb-0 max-h-dvh rounded-t-island px-5 pt-2.5 pb-6 md:my-auto md:w-[540px] md:rounded-island md:px-7 md:py-6",
 };

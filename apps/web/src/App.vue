@@ -49,7 +49,11 @@ const banner = computed<BannerState | null>(() => {
     offline.syncing ||
     (offline.pendingCount > 0 && !offline.temporaryError && !offline.failedCount)
   ) {
-    return { icon: RefreshCw, text: t("connection.sending") };
+    return {
+      icon: RefreshCw,
+      text: t("connection.sending"),
+      actionLabel: offline.failedCount > 0 ? t("connection.viewUnsent") : undefined,
+    };
   }
   if (offline.temporaryError && offline.pendingCount > 0) {
     return {

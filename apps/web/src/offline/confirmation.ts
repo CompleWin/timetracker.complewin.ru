@@ -33,16 +33,18 @@ export function applyConfirmation(
   const activeSessions = replace(snapshot.activeSessions).filter((item) => item.endedAt === null);
   const runningSessionId = activeSessions.find((item) => item.taskId === taskId)?.id ?? null;
   function updateTask(base: Task, previous: Session[]): Task {
+    const knownBefore = previous.some((item) => replaced.has(item.id));
     const before = previous.reduce(
       (total, item) => total + (replaced.has(item.id) ? item.durationSec : 0),
       0,
     );
     const after = updates.reduce((total, item) => total + item.durationSec, 0);
+    const delta = record.kind === "edit" && !knownBefore ? 0 : after - before;
     const latest = (splitSession ?? session).startedAt;
     return {
       ...base,
       runningSessionId,
-      totalSec: Math.max(0, base.totalSec + after - before),
+      totalSec: Math.max(0, base.totalSec + delta),
       lastStartedAt:
         base.lastStartedAt && base.lastStartedAt > latest ? base.lastStartedAt : latest,
     };
@@ -54,20 +56,26 @@ export function applyConfirmation(
     0,
   );
   const known = new Map(
-    [...snapshot.activeSessions, ...(day?.todaySessions ?? []), ...(day?.weekSessions ?? [])].map(
-      (item) => [item.id, item],
-    ),
+    [
+      ...(detail?.sessions ?? []),
+      ...snapshot.activeSessions,
+      ...(day?.todaySessions ?? []),
+      ...(day?.weekSessions ?? []),
+    ].map((item) => [item.id, item]),
   );
+  const updatedAt = Date.now();
   const next = {
     ...snapshot,
     lastConfirmation: record.idempotencyKey,
-    updatedAt: Date.now(),
+    updatedAt,
+    overviewUpdatedAt: updatedAt,
     activeSessions,
     tasks: snapshot.tasks.map((item) =>
       item.id === taskId ? updateTask(item, [...known.values()]) : item,
     ),
     lastDay: day && {
       ...day,
+      updatedAt,
       weekSessions: period(day.weekSessions, day.from, day.to),
       todaySessions: period(day.todaySessions, today.from, today.to),
     },

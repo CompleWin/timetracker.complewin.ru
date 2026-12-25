@@ -7,7 +7,7 @@ import {
   localIso,
   loginInZone,
 } from "./helpers/afternoon.ts";
-import { activeTimers, createTask, setTimeZone, startTimer } from "./helpers/api.ts";
+import { activeTimers, createTask, pinTask, setTimeZone, startTimer } from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { clockIn, expectClockTicks, readClockSec } from "./helpers/clock.ts";
 import {
@@ -26,7 +26,9 @@ import {
 } from "./helpers/offline-queue.ts";
 import {
   foundTasks,
+  openPicker,
   pickerTrigger,
+  projectTree,
   searchTasks,
   startFromPicker,
   startTimerButton,
@@ -584,7 +586,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
       await expect(storageAlert).toBeVisible();
       await expect(runningNow(page)).toHaveCount(0);
       await expectQueueBanner(page, STATUS_OFFLINE_EMPTY);
-      await button(storageAlert, "Закрыть").click();
+      await button(storageAlert, "Скрыть").click();
       await expect(storageAlert).toHaveCount(0);
     } finally {
       await restoreIndexedDbWrites(page);
@@ -603,7 +605,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
       await expect(storageAlert).toBeVisible();
       await expect(stopTimerButton(page, anki.title)).toHaveCount(0);
       await expectQueueBanner(page, STATUS_OFFLINE_EMPTY);
-      await button(storageAlert, "Закрыть").click();
+      await button(storageAlert, "Скрыть").click();
       await expect(storageAlert).toHaveCount(0);
     } finally {
       await restoreIndexedDbWrites(page);
@@ -611,6 +613,88 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
 
     await context.setOffline(false);
     expect(await activeTimers(page)).toEqual([]);
+  });
+
+  test("13. при ошибке записи заметки идущего таймера в IndexedDB текст не остаётся видимым на кнопке, шкале и в диалоге «Сессия»", async ({
+    page,
+    context,
+  }) => {
+    const anki = await createTask(page, { title: "Anki" });
+    const started = await startTimer(page, anki.id);
+    await editSessionById(page, started.id, { startedAt: utcIso("10:00") });
+    await page.goto("/");
+    const active = runningNow(page);
+    const noteButton = button(active, "Написать заметку: Anki");
+    const runningBlock = sessionBlock(page, anki.title, "10:00–идёт");
+    await expect(noteButton).toHaveText("Заметка");
+    await expect(runningBlock).toBeVisible();
+
+    const storageAlert = page.getByRole("alert").filter({ hasText: STORAGE_ERROR });
+    await context.setOffline(true);
+    await expectQueueBanner(page, STATUS_OFFLINE_EMPTY);
+
+    await failIndexedDbWrites(page);
+    try {
+      await noteButton.click();
+      const noteField = active.getByLabel("Заметка: Anki", { exact: true });
+      await noteField.fill("Черновик");
+      await noteField.press("Enter");
+
+      await expect(storageAlert).toBeVisible();
+      await expect(noteButton).toHaveText("Заметка");
+      await expectQueueBanner(page, STATUS_OFFLINE_EMPTY);
+
+      await runningBlock.click();
+      const form = dialog(page, "Сессия");
+      await expect(field(form, "Заметка")).toHaveValue("");
+      await button(form, "Закрыть").click();
+      await expect(form).toBeHidden();
+
+      await button(storageAlert, "Скрыть").click();
+      await expect(storageAlert).toHaveCount(0);
+
+      await noteButton.click();
+      await expect(noteField).toHaveValue("");
+      await noteField.fill("Автосейв");
+      await expect(storageAlert).toBeVisible();
+      await expect(noteField).toHaveValue("Автосейв");
+      await noteField.press("Enter");
+      await expect(noteButton).toHaveText("Заметка");
+    } finally {
+      await restoreIndexedDbWrites(page);
+    }
+
+    await context.setOffline(false);
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(page, anki.id)).toMatchObject([
+      { id: started.id, note: "" },
+    ]);
+  });
+
+  test("1. без сети строки и закреплённые чипы в панели выбора не объявляют контекстное меню", async ({
+    page,
+    context,
+  }) => {
+    const anki = await createTask(page, { title: "Anki" });
+    await pinTask(page, anki.id);
+    await page.goto("/");
+    await expectPickerTasksLoaded(page, anki.title);
+
+    await openPicker(page);
+    const pinnedGroup = page.getByRole("group", { name: "Закреплённые", exact: true });
+    const pinnedChip = startTimerButton(pinnedGroup, anki.title);
+    await button(projectTree(page), "Без проекта").click();
+    const rowButton = startTimerButton(projectTree(page), anki.title);
+    await expect(pinnedChip).toHaveAttribute("aria-haspopup", "menu");
+    await expect(pinnedChip).toHaveAttribute("aria-keyshortcuts", "Shift+F10");
+    await expect(rowButton).toHaveAttribute("aria-haspopup", "menu");
+    await expect(rowButton).toHaveAttribute("aria-keyshortcuts", "Shift+F10");
+
+    await context.setOffline(true);
+    await expect(pinnedChip).not.toHaveAttribute("aria-haspopup");
+    await expect(pinnedChip).not.toHaveAttribute("aria-keyshortcuts");
+    await expect(rowButton).not.toHaveAttribute("aria-haspopup");
+    await expect(rowButton).not.toHaveAttribute("aria-keyshortcuts");
   });
 });
 

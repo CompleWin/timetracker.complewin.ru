@@ -13,6 +13,7 @@ export type NoteAutosave = {
   saved: Ref<boolean>;
   flush: () => Promise<void>;
   sync: (text: string) => void;
+  revert: () => void;
 };
 
 export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave {
@@ -73,6 +74,18 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
     note.value = text;
   }
 
+  function revert(): void {
+    const session = getSession();
+    if (
+      pendingSave !== undefined ||
+      inFlightCount > 0 ||
+      offline.liveNotes[session.id] !== undefined
+    ) {
+      return;
+    }
+    note.value = savedText;
+  }
+
   async function save(): Promise<void> {
     pendingSave = undefined;
     const session = getSession();
@@ -106,7 +119,10 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
       } catch (error) {
         if (error instanceof StorageWriteError && offline.ownerUserId === userId) {
           offline.reportStorageError();
-          saved.value = false;
+          if (isCurrentDraft()) {
+            offline.setLiveNote(session.id, null);
+            saved.value = false;
+          }
         }
       }
     }
@@ -137,5 +153,5 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
     }
   }
 
-  return { note, saved, flush, sync };
+  return { note, saved, flush, sync, revert };
 }

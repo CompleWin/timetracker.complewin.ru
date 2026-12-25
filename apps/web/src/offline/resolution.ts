@@ -48,18 +48,14 @@ export function resolvedRecord(item: UnsentItemView, action: Resolution, now: st
     };
   }
   const journal = item.overlap?.conflictingSession;
-  const attempted = item.overlap?.attempted;
   const conflictId = record.failure?.sessionId;
   const base =
     record.kind === "edit"
       ? {
-          startedAt:
-            record.changes.startedAt === undefined && attempted
-              ? attempted.startedAt
-              : record.baseStartedAt,
+          startedAt: record.changes.startedAt === undefined ? item.startedAt : record.baseStartedAt,
           endedAt:
-            record.changes.endedAt === undefined && !record.resume && attempted
-              ? attempted.endedAt
+            record.changes.endedAt === undefined && !record.resume
+              ? item.endedAt
               : record.baseEndedAt,
           note: record.changes.note === undefined ? item.note : record.baseNote,
         }
@@ -83,21 +79,17 @@ export function resolvedRecord(item: UnsentItemView, action: Resolution, now: st
   if (action.kind === "manual") {
     const { startedAt, endedAt, note } = action.session;
     const changes = record.kind === "edit" ? { ...record.changes } : {};
-    const stamps: SessionFieldEditedAt = record.kind === "edit" ? { ...record.fieldEditedAt } : {};
-    if (startedAt !== item.startedAt) {
-      changes.startedAt = startedAt;
-      stamps.startedAt = now;
-    }
+    const stamps: SessionFieldEditedAt = {};
+    if (startedAt !== item.startedAt) changes.startedAt = startedAt;
     if (endedAt !== null && (endedAt !== item.endedAt || record.kind === "stop")) {
       changes.endedAt = endedAt;
-      stamps.endedAt = now;
     }
-    if (note !== item.note) {
-      changes.note = note;
-      stamps.note = now;
-    }
+    if (note !== item.note) changes.note = note;
     const resume = endedAt === null && base.endedAt !== null;
-    if (resume) stamps.endedAt = now;
+    if (resume) delete changes.endedAt;
+    if (changes.startedAt !== undefined) stamps.startedAt = now;
+    if (changes.endedAt !== undefined || resume) stamps.endedAt = now;
+    if (changes.note !== undefined) stamps.note = now;
     return {
       ...target,
       changes,

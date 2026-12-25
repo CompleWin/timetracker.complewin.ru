@@ -11,13 +11,14 @@ const { t } = useI18n();
 const editing = ref(false);
 const field = useTemplateRef("field");
 const opener = useTemplateRef("opener");
-const { note, saved, flush, sync } = useNoteAutosave(() => props.session);
+const { note, saved, flush, sync, revert } = useNoteAutosave(() => props.session);
 
-const firstLine = computed(() => note.value.split("\n")[0] ?? "");
+const firstLine = computed(() => props.note.split("\n")[0] ?? "");
 
 watch(() => props.note, sync);
 
 async function open(): Promise<void> {
+  revert();
   editing.value = true;
   await nextTick();
   field.value?.focus();

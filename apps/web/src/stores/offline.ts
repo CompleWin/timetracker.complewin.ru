@@ -115,15 +115,28 @@ export const useOfflineStore = defineStore("offline", () => {
   });
 
   const sessionsById = computed(() => {
+    const snap = snapshot.value;
     const map = new Map<string, Session>();
-    for (const detail of Object.values(snapshot.value?.taskDetails ?? {})) {
-      for (const session of detail.sessions) map.set(session.id, session);
+    if (snap === null) return map;
+    const sources: { updatedAt: number; sessions: readonly Session[] }[] = [];
+    for (const detail of Object.values(snap.taskDetails)) {
+      sources.push({ updatedAt: detail.updatedAt, sessions: detail.sessions });
     }
-    for (const session of snapshot.value?.lastDay?.weekSessions ?? []) map.set(session.id, session);
-    for (const session of snapshot.value?.lastDay?.todaySessions ?? []) {
-      map.set(session.id, session);
+    if (snap.lastDay !== null) {
+      const dayAt = snap.lastDay.updatedAt ?? snap.updatedAt;
+      sources.push(
+        { updatedAt: dayAt, sessions: snap.lastDay.weekSessions },
+        { updatedAt: dayAt, sessions: snap.lastDay.todaySessions },
+      );
     }
-    for (const session of snapshot.value?.activeSessions ?? []) map.set(session.id, session);
+    sources.push({
+      updatedAt: snap.overviewUpdatedAt ?? snap.updatedAt,
+      sessions: snap.activeSessions,
+    });
+    sources.sort((left, right) => left.updatedAt - right.updatedAt);
+    for (const source of sources) {
+      for (const session of source.sessions) map.set(session.id, session);
+    }
     return map;
   });
 
@@ -306,6 +319,7 @@ export const useOfflineStore = defineStore("offline", () => {
   ): void {
     if (ownerUserId.value !== user.id) return;
     const base = snapshot.value ?? emptySnapshot(user);
+    const updatedAt = Date.now();
     const next: UserSnapshot = {
       ...base,
       user,
@@ -313,7 +327,8 @@ export const useOfflineStore = defineStore("offline", () => {
       projects,
       tasks,
       activeSessions,
-      updatedAt: Date.now(),
+      overviewUpdatedAt: updatedAt,
+      updatedAt,
     };
     snapshot.value = next;
     void writeSnapshot(next).catch(() => undefined);
@@ -331,6 +346,7 @@ export const useOfflineStore = defineStore("offline", () => {
   ): void {
     if (ownerUserId.value !== user.id) return;
     const base = snapshot.value ?? emptySnapshot(user);
+    const updatedAt = Date.now();
     const lastDay: HomeDaySnapshot = {
       day,
       isPast,
@@ -339,13 +355,14 @@ export const useOfflineStore = defineStore("offline", () => {
       weekSessions,
       todaySessions,
       hiddenGaps,
+      updatedAt,
     };
     const next: UserSnapshot = {
       ...base,
       user,
       clockOffsetMs: getClockOffsetMs(),
       lastDay,
-      updatedAt: Date.now(),
+      updatedAt,
     };
     snapshot.value = next;
     void writeSnapshot(next).catch(() => undefined);

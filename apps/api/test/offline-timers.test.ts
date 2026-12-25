@@ -7,6 +7,7 @@ import {
   editSession,
   expectOverlap,
   interval,
+  MAX_NOTE_LENGTH,
   requestAddSession,
 } from "./harness/manual-sessions.ts";
 import { MISSING_ID, requireStatus, type SessionOpts } from "./harness/rest.ts";
@@ -545,6 +546,60 @@ describe("POST /api/sessions/:id/stop с stoppedAt и runId", () => {
     });
   });
 
+  it("6. офлайн-остановка с stoppedAt объединяет идущую сессию с соседней при паузе до 60 с и возвращает mergedSessionIds", async () => {
+    const { session, task } = await loginWithTask();
+    const longPrevNote = "a".repeat(MAX_NOTE_LENGTH - 10);
+    const longRunNote = "b".repeat(100);
+    const running = await startRun(session, task.id, AT_10_00);
+    await editSession(session, running.id, { note: longRunNote }, atClock("10:01"));
+    const previous = await addSession(
+      session,
+      task.id,
+      { startedAt: clockIso("09:00"), endedAt: clockSecondsIso("09:59:30"), note: longPrevNote },
+      atClock("10:02"),
+    );
+    expect(previous.id).not.toBe(running.id);
+    await editSession(session, running.id, { note: "Финиш" }, atClock("10:03"));
+
+    expect(
+      await requestStopBody(
+        session,
+        running.id,
+        { stoppedAt: clockIso("10:20"), runId: running.runId },
+        AT_11_00,
+      ),
+    ).toMatchObject({
+      status: 200,
+      body: {
+        session: {
+          id: previous.id,
+          startedAt: clockIso("09:00"),
+          endedAt: clockIso("10:20"),
+          durationSec: 4800,
+          note: `${longPrevNote}\nФиниш`,
+        },
+        mergedSessionIds: [running.id],
+      },
+    });
+    expect(await getTaskSessions(session, task.id, {}, AT_11_00)).toMatchObject({
+      status: 200,
+      body: {
+        sessions: [
+          {
+            id: previous.id,
+            startedAt: clockIso("09:00"),
+            endedAt: clockIso("10:20"),
+            durationSec: 4800,
+          },
+        ],
+      },
+    });
+    expect(await getTask(session, task.id, AT_11_00)).toMatchObject({
+      status: 200,
+      body: { task: { runningSessionId: null, totalSec: 4800 } },
+    });
+  });
+
   it("6. stoppedAt позже now или невалидный даёт 400 с полем stoppedAt; без тела повтор даёт 409 not_running; чужая сессия даёт 404", async () => {
     const { session, task } = await loginWithTask();
     const { session: otherSession } = await loginAs({ telegramId: 2 }, atSecond(0));
@@ -584,7 +639,25 @@ describe("запоздалая остановка первого запуска 
       { stoppedAt: clockIso("10:20"), runId: first.runId },
       AT_11_00,
     );
-    expect(response).toMatchObject({ status: 200 });
+    expect(response).toMatchObject({
+      status: 200,
+      body: {
+        session: {
+          id: first.id,
+          startedAt: clockIso("10:00"),
+          endedAt: clockIso("10:20"),
+          durationSec: 1200,
+        },
+        splitSession: {
+          id: expect.stringMatching(UUID),
+          startedAt: clockSecondsIso("10:25:30"),
+          endedAt: null,
+          runId: resumed.runId,
+          durationSec: 2070,
+        },
+      },
+    });
+    const splitId = (response.body.splitSession as TestTimerSession).id;
 
     const activeResponse = await getActiveTimers(session, AT_11_00);
     expect(activeResponse).toMatchObject({
@@ -592,6 +665,7 @@ describe("запоздалая остановка первого запуска 
       body: {
         sessions: [
           {
+            id: splitId,
             taskId,
             startedAt: clockSecondsIso("10:25:30"),
             endedAt: null,
@@ -602,6 +676,7 @@ describe("запоздалая остановка первого запуска 
       },
     });
     const activeId = (activeResponse.body.sessions as TestTimerSession[])[0]?.id;
+    expect(activeId).toBe(splitId);
 
     const listResponse = await getTaskSessions(session, taskId, {}, AT_11_00);
     expect(listResponse.status).toBe(200);

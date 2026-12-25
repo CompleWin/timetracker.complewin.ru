@@ -54,7 +54,7 @@ watch(
         <button
           v-if="manual"
           type="button"
-          class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full pr-2 text-small font-semibold text-primary hover:bg-primary-soft disabled:opacity-50 md:min-h-[30px]"
+          class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full pr-2 text-small font-semibold text-primary transition-colors duration-150 hover:bg-primary-soft disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[30px]"
           :disabled="busy"
           @click="manual = false"
         >

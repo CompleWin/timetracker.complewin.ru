@@ -24,7 +24,7 @@ import { RouterLink } from "vue-router";
 import * as api from "../api.ts";
 import { isOnline } from "../connection.ts";
 import { hasKnownOverlap } from "../offline/projection.ts";
-import { isLocalId, StorageWriteError } from "../offline/types.ts";
+import { endsTimer, isLocalId, StorageWriteError } from "../offline/types.ts";
 import { serverNowMs } from "../server-clock.ts";
 import {
   editedTime,
@@ -98,7 +98,9 @@ const isRunning = props.session?.endedAt === null;
 const chosenTask = computed(() =>
   props.taskPicker?.tasks.find((task) => task.id === chosenTaskId.value),
 );
-const targetTaskId = computed(() => props.task?.id ?? chosenTask.value?.id);
+const targetTaskId = computed(
+  () => props.task?.id ?? chosenTask.value?.id ?? props.session?.taskId,
+);
 const taskLabel = computed(() => {
   const task = chosenTask.value;
   if (task === undefined) return t("sessions.chooseTask");
@@ -234,10 +236,22 @@ async function save(): Promise<void> {
   }
 }
 
+function shouldQueueWrite(): boolean {
+  if (!isOnline.value) return true;
+  const sessionId = props.session?.id;
+  if (sessionId !== undefined && isLocalId(sessionId)) return true;
+  const taskId = targetTaskId.value;
+  return offline.pending.some(
+    (item) =>
+      (taskId !== undefined && item.taskId === taskId && endsTimer(item)) ||
+      (sessionId !== undefined &&
+        (item.kind === "stop" || item.kind === "edit") &&
+        item.sessionId === sessionId),
+  );
+}
+
 function validateOffline(edited: EditedSession): SessionFormErrors | null {
-  const isOfflineWrite =
-    !isOnline.value || (props.session !== undefined && isLocalId(props.session.id));
-  if (!isOfflineWrite) return null;
+  if (!shouldQueueWrite()) return null;
   const nowMs = serverNowMs();
   if (Date.parse(edited.startedAt) > nowMs) {
     return { startedAt: "sessions.error.future" };
@@ -295,7 +309,7 @@ async function submit({ endedAt, ...edited }: EditedSession): Promise<void> {
   if (endedAt === null || task === undefined) return;
   const payload = { ...edited, endedAt };
   const idempotencyKey = crypto.randomUUID();
-  if (!isOnline.value) {
+  if (shouldQueueWrite()) {
     await offline.enqueueCreate(task, payload, idempotencyKey);
     return;
   }
@@ -317,7 +331,7 @@ async function saveChanges(session: Session, edited: EditedSession): Promise<voi
   };
   const task = targetTaskInfo() ?? { id: session.taskId, title: "", projectId: null };
   const idempotencyKey = crypto.randomUUID();
-  if (!isOnline.value || isLocalId(session.id)) {
+  if (shouldQueueWrite()) {
     await offline.enqueueEdit(session, task, changes, fieldEditedAt, idempotencyKey);
     if (changes.note !== undefined) offline.setLiveNote(session.id, null);
     return;

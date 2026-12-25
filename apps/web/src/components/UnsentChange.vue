@@ -44,12 +44,15 @@ const code = computed(() => props.item.record.failure?.code);
 const archived = computed(() => code.value === "task_archived");
 const canEdit = computed(() => !!journal.value || code.value === "validation_error");
 const merged = computed(() => journal.value && mergeSessionConflict(props.item, journal.value));
-const device = computed(() =>
-  manual.value && draft.value && endsAfterStart(draft.value) ? draft.value : props.item,
+const validDraft = computed(
+  () => manual.value && draft.value !== null && endsAfterStart(draft.value),
 );
-const intersection = computed(() =>
-  journal.value ? sessionIntersection(device.value, journal.value) : null,
-);
+const device = computed(() => (validDraft.value && draft.value ? draft.value : props.item));
+const intersection = computed(() => {
+  if (!journal.value) return null;
+  if (manual.value && !validDraft.value) return null;
+  return sessionIntersection(device.value, journal.value);
+});
 
 function range(interval: Interval): string {
   const { startedAt, endedAt } = interval;
@@ -295,7 +298,7 @@ async function submit() {
       <button
         v-if="manual"
         type="button"
-        class="hidden h-[42px] cursor-pointer rounded-full bg-surface-page px-5 text-small font-semibold hover:bg-surface-active md:block"
+        class="hidden h-[42px] cursor-pointer rounded-full bg-surface-page px-5 text-small font-semibold transition-colors duration-150 hover:bg-surface-active disabled:cursor-not-allowed disabled:opacity-50 md:block"
         :disabled="busy"
         @click="manual = false"
       >
@@ -304,7 +307,7 @@ async function submit() {
       <button
         v-else-if="canEdit"
         type="button"
-        class="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full bg-surface-page px-2 text-small font-semibold hover:bg-surface-active md:mr-auto md:min-h-[42px] md:bg-transparent md:hover:bg-surface-page"
+        class="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full bg-surface-page px-2 text-small font-semibold transition-colors duration-150 hover:bg-surface-active disabled:cursor-not-allowed disabled:opacity-50 md:mr-auto md:min-h-[42px] md:bg-transparent md:hover:bg-surface-page"
         :disabled="busy"
         @click="manual = true"
       >

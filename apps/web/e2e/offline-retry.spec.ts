@@ -12,6 +12,7 @@ import { activeTimers, createTask, startTimer } from "./helpers/api.ts";
 import {
   addManualSessionOnHome,
   deferred,
+  editSessionById,
   expectNoQueueBanner,
   expectPickerTasksLoaded,
   expectQueueBanner,
@@ -465,5 +466,116 @@ test.describe("Повторная отправка и сверка офлайн-
     expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([
       { startedAt: new Date(localIso(ZONE, "09:00", 14)).toISOString(), durationSec: 1_800 },
     ]);
+  });
+
+  test("ручная сессия и правка соседней сессии дожидаются повтора остановки таймера через поле «Конец» после 429", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Anki" });
+    const earlier = await addLocalSession(page, ZONE, task.id, { start: "08:00", end: "08:30" });
+    const running = await startTimer(page, task.id);
+    await editSessionById(page, running.id, {
+      startedAt: new Date(localIso(ZONE, "09:00")).toISOString(),
+    });
+    await page.goto("/");
+    await expect(stopTimerButton(runningNow(page), task.title)).toBeVisible();
+    await expect(sessionBlock(page, task.title, "08:00–08:30")).toBeVisible();
+
+    const retry = await failFirst(context, [`/api/sessions/${running.id}`], "PATCH", 429, 4);
+    const createdAt: number[] = [];
+    const editedAt: number[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && path === `/api/tasks/${task.id}/sessions`) {
+        createdAt.push(Date.now());
+      }
+      if (request.method() === "PATCH" && path === `/api/sessions/${earlier.id}`) {
+        editedAt.push(Date.now());
+      }
+    });
+
+    await sessionBlock(page, task.title, "09:00–идёт").click();
+    const stopForm = dialog(page, "Сессия");
+    await field(stopForm, "Конец").fill(localInput(ZONE, "09:20"));
+    await button(stopForm, "Сохранить").click();
+    await expect(stopForm).toBeHidden();
+    await expectQueueBanner(page, STATUS_RETRY);
+    await expect(runningNow(page)).toHaveCount(0);
+
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: task.title,
+      start: "09:30",
+      end: "09:45",
+      note: "После остановки",
+    });
+
+    await sessionBlock(page, task.title, "08:00–08:30").click();
+    const editForm = dialog(page, "Сессия");
+    await field(editForm, "Начало").fill(localInput(ZONE, "09:50"));
+    await field(editForm, "Конец").fill(localInput(ZONE, "10:05"));
+    await button(editForm, "Сохранить").click();
+    await expect(editForm).toBeHidden();
+
+    expect(Date.now()).toBeLessThan(retry.deadline());
+    expect(createdAt).toEqual([]);
+    expect(editedAt).toEqual([]);
+
+    await expectNoQueueBanner(page);
+    await retry.expectOneRetry();
+    expect(createdAt).toHaveLength(1);
+    expect(createdAt[0]).toBeGreaterThanOrEqual(retry.deadline());
+    expect(editedAt).toHaveLength(1);
+    expect(editedAt[0]).toBeGreaterThanOrEqual(retry.deadline());
+
+    const sessions = await getTaskSessionsWithDuration(page, task.id);
+    expect(sessions).toHaveLength(3);
+    expect(sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: running.id, durationSec: 1_200 }),
+        expect.objectContaining({ note: "После остановки", durationSec: 900 }),
+        expect.objectContaining({ id: earlier.id, durationSec: 900 }),
+      ]),
+    );
+  });
+
+  test("ручная сессия дожидается повтора остановки кнопкой «Стоп» после 429", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Anki" });
+    const running = await startTimer(page, task.id);
+    await page.goto("/");
+    const stop = stopTimerButton(runningNow(page), task.title);
+    await expect(stop).toBeVisible();
+
+    const retry = await failFirst(context, [`/api/sessions/${running.id}/stop`], "POST", 429, 4);
+    const createdAt: number[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && path === `/api/tasks/${task.id}/sessions`) {
+        createdAt.push(Date.now());
+      }
+    });
+
+    await stop.click();
+    await expectQueueBanner(page, STATUS_RETRY);
+    await expect(stop).toBeHidden();
+
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: task.title,
+      start: "09:30",
+      end: "09:45",
+      note: "После стопа",
+    });
+
+    expect(Date.now()).toBeLessThan(retry.deadline());
+    expect(createdAt).toEqual([]);
+
+    await expectNoQueueBanner(page);
+    await retry.expectOneRetry();
+    expect(createdAt).toHaveLength(1);
+    expect(createdAt[0]).toBeGreaterThanOrEqual(retry.deadline());
+    expect(await getTaskSessionsWithDuration(page, task.id)).toHaveLength(2);
   });
 });

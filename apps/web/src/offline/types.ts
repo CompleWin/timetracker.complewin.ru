@@ -103,6 +103,7 @@ export type HomeDaySnapshot = {
   weekSessions: SessionWithTask[];
   todaySessions: SessionWithTask[];
   hiddenGaps: HiddenGap[];
+  updatedAt?: number;
 };
 
 export type TaskDetailSnapshot = {
@@ -121,6 +122,7 @@ export type UserSnapshot = {
   projects: Project[];
   tasks: Task[];
   activeSessions: SessionWithTask[];
+  overviewUpdatedAt?: number;
   lastDay: HomeDaySnapshot | null;
   taskDetails: Record<string, TaskDetailSnapshot>;
   updatedAt: number;

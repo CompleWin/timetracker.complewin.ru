@@ -254,12 +254,7 @@ async function onDeleted(): Promise<void> {
     <ChevronLeft :size="17" aria-hidden="true" />
     {{ t("header.tracker") }}
   </RouterLink>
-  <AppFormError
-    v-if="offline.storageError"
-    dismissible
-    :dismiss-label="t('dialog.close')"
-    @dismiss="offline.dismissStorageError"
-  >
+  <AppFormError v-if="offline.storageError" dismissible @dismiss="offline.dismissStorageError">
     {{ t("offline.storageError") }}
   </AppFormError>
   <AppIsland v-if="task === null">

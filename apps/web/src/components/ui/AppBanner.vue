@@ -17,7 +17,7 @@ const emit = defineEmits<{ action: [] }>();
     <button
       v-if="actionLabel"
       type="button"
-      class="inline-flex min-h-8 flex-none cursor-pointer items-center justify-center rounded-full border border-white/40 px-3.5 text-small font-semibold text-fg-inverse transition-colors duration-150 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      class="inline-flex min-h-11 flex-none cursor-pointer items-center justify-center rounded-full border border-white/40 px-3.5 text-small font-semibold text-fg-inverse transition-colors duration-150 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary md:min-h-8"
       @click="emit('action')"
     >
       {{ actionLabel }}

@@ -6,7 +6,6 @@ import AppModal from "./AppModal.vue";
 defineProps<{
   title: string;
   confirmLabel: string;
-  size?: "wide";
   busy?: boolean;
   confirmDisabled?: boolean;
 }>();
@@ -16,10 +15,8 @@ const { t } = useI18n();
 </script>
 
 <template>
-  <AppModal :title :size :close-disabled="busy" @close="emit('close')">
-    <slot name="content">
-      <p v-if="$slots.default" class="text-body text-fg-muted"><slot /></p>
-    </slot>
+  <AppModal :title :close-disabled="busy" @close="emit('close')">
+    <p v-if="$slots.default" class="text-body text-fg-muted"><slot /></p>
     <template #actions>
       <AppButton
         variant="outline-gray"

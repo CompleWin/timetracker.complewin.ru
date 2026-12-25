@@ -2,6 +2,7 @@ import { expect, test as base, type BrowserContext, type Page } from "@playwrigh
 import {
   addLocalSession,
   afternoonZone,
+  localDateRu,
   localInput,
   localIso,
   loginInZone,
@@ -10,6 +11,7 @@ import {
 import { openAccountMenu } from "./helpers/account-menu.ts";
 import {
   activeTimers,
+  addSession,
   createTask,
   listTasks,
   setTimeZone,
@@ -48,6 +50,7 @@ import {
   reloadOnceServiceWorkerIsActive,
   SERVICE_WORKER_TEST_TIMEOUT_MS,
 } from "./helpers/service-worker.ts";
+import { openTaskPage } from "./helpers/task-page.ts";
 import { returnToTab, sessionBlock, timeline } from "./helpers/timeline.ts";
 import {
   button,
@@ -452,6 +455,8 @@ test.describe("Повторное открытие под service worker", () =>
     await page.goto("/");
     await reloadOnceServiceWorkerIsActive(page);
     expect(await isControlledByServiceWorker(page)).toBe(true);
+    await expectPickerTasksLoaded(page, anki.title, run.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
     await startFromPicker(page, anki.title);
@@ -513,6 +518,8 @@ test.describe("Повторное открытие под service worker", () =>
     await page.goto("/");
     await reloadOnceServiceWorkerIsActive(page);
     expect(await isControlledByServiceWorker(page)).toBe(true);
+    await expectPickerTasksLoaded(page, anki.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
     await addManualSessionOnHome(page, ZONE, {
@@ -647,6 +654,69 @@ test.describe("Повторное открытие под service worker", () =>
     expect(await getTaskSessionsWithDuration(finalPage, anki.id)).toMatchObject([
       { id: createdId, durationSec: 2_700, note: "Правка подтверждена" },
     ]);
+  });
+
+  test("21. подтверждённая правка сессии старше недели не удваивает totalSec задачи в снимке главной", async ({
+    page,
+    context,
+  }) => {
+    const anki = await createTask(page, { title: "Anki" });
+    const oldStart = localIso(ZONE, "09:00", 10);
+    const oldEnd = localIso(ZONE, "10:00", 10);
+    const oldSession = await addSession(page, anki.id, {
+      startedAt: new Date(oldStart).toISOString(),
+      endedAt: new Date(oldEnd).toISOString(),
+      note: "Прошлая неделя",
+    });
+
+    await page.goto("/");
+    await reloadOnceServiceWorkerIsActive(page);
+    expect(await isControlledByServiceWorker(page)).toBe(true);
+    await expectPickerTasksLoaded(page, anki.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+    await openTaskPage(page, anki);
+    const oldDate = localDateRu(ZONE, oldStart);
+    const oldRow = button(page, `Изменить сессию ${oldDate} 09:00–10:00`);
+    await expect(oldRow).toBeVisible();
+    await expect(textOf(page, "Всего: 1 ч")).toBeVisible();
+
+    await context.setOffline(true);
+    await oldRow.click();
+    const form = dialog(page, "Сессия");
+    await field(form, "Заметка").fill("Обновлённая старая");
+    await button(form, "Сохранить").click();
+    await expect(form).toBeHidden();
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+
+    await confirmBeforeNextRead(page, context, "PATCH", [`/api/sessions/${oldSession.id}`], 200);
+
+    const cachedTotalSec = await page.evaluate(async (taskId) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open("stt-offline", 1);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const snapshots = await new Promise<
+        {
+          tasks: { id: string; totalSec: number }[];
+          taskDetails: Record<string, { task: { totalSec: number } }>;
+        }[]
+      >((resolve, reject) => {
+        const tx = db.transaction("snapshots", "readonly");
+        const req = tx.objectStore("snapshots").getAll();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      return {
+        homeTaskTotal: snapshots[0]?.tasks.find((item) => item.id === taskId)?.totalSec ?? null,
+        detailTaskTotal: snapshots[0]?.taskDetails[taskId]?.task.totalSec ?? null,
+      };
+    }, anki.id);
+
+    expect(cachedTotalSec).toEqual({ homeTaskTotal: 3600, detailTaskTotal: 3600 });
+    await expect(textOf(page, "Всего: 1 ч")).toBeVisible();
   });
 });
 

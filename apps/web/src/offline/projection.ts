@@ -298,13 +298,18 @@ export function toUnsentView(
   const serverSession = sessionsById?.get(record.sessionId);
   return {
     ...common,
-    startedAt: attempted?.startedAt ?? record.changes.startedAt ?? record.baseStartedAt,
+    startedAt:
+      attempted?.startedAt ??
+      record.changes.startedAt ??
+      serverSession?.startedAt ??
+      record.baseStartedAt,
     endedAt:
       attempted !== undefined
         ? attempted.endedAt
         : record.resume
           ? null
-          : (record.changes.endedAt ?? record.baseEndedAt),
+          : (record.changes.endedAt ??
+            (serverSession !== undefined ? serverSession.endedAt : record.baseEndedAt)),
     note: record.changes.note ?? serverSession?.note ?? record.baseNote,
   };
 }
