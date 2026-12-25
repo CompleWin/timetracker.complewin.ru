@@ -1,5 +1,5 @@
 import type { SessionChange } from "@stt/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, lte } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -14,6 +14,7 @@ const IDEMPOTENCY_HEADER = "Idempotency-Key";
 const MAX_KEY_LENGTH = 128;
 const MAX_CONTROL_CODE = 0x1f;
 const DELETE_CODE = 0x7f;
+const IDEMPOTENCY_KEY_TTL_MS = 30 * 86_400_000;
 
 export type SessionWrite = {
   db: Database;
@@ -65,7 +66,16 @@ export async function runIdempotent(
       if (write.splitSession) body.splitSession = toSession(write.splitSession, now);
       if (statements.length > 0) statements.push(queueSessionChange(db, userId, entry.taskId, now));
       if (key !== null) {
+        const expiredBefore = new Date(now.getTime() - IDEMPOTENCY_KEY_TTL_MS);
         statements.push(
+          db
+            .delete(idempotencyKeys)
+            .where(
+              and(
+                eq(idempotencyKeys.userId, userId),
+                lte(idempotencyKeys.createdAt, expiredBefore),
+              ),
+            ),
           db.insert(idempotencyKeys).values({
             userId,
             key,

@@ -269,7 +269,10 @@ export const idempotencyKeys = sqliteTable(
     body: text("body").notNull(),
     createdAt: timestamp("created_at").notNull(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.key] })],
+  (table) => [
+    primaryKey({ columns: [table.userId, table.key] }),
+    index("idempotency_keys_user_created_idx").on(table.userId, table.createdAt),
+  ],
 );
 
 export const syncOutbox = sqliteTable(

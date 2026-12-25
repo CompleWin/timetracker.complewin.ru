@@ -1,7 +1,12 @@
 import { elapsedSec, type Session, type SessionWithTask, type Task } from "@stt/shared";
 import * as api from "./api.ts";
 import { isOnline } from "./connection.ts";
-import { endsTimer, isLocalId, StorageWriteError } from "./offline/types.ts";
+import {
+  changesTaskTimeline,
+  isLocalId,
+  StorageWriteError,
+  type QueueRecord,
+} from "./offline/types.ts";
 import { serverNowMs } from "./server-clock.ts";
 import { useOfflineStore } from "./stores/offline.ts";
 
@@ -29,7 +34,7 @@ export async function startTaskTimer(task: Task, activeCount: number): Promise<v
   await persistTimerAction(async () => {
     if (
       !isOnline.value ||
-      offline.pending.some((item) => item.taskId === task.id && endsTimer(item))
+      offline.pending.some((item) => item.taskId === task.id && changesTaskTimeline(item))
     ) {
       await offline.enqueueStart(task, startedAt, activeCount);
       return;
@@ -46,16 +51,25 @@ export async function startTaskTimer(task: Task, activeCount: number): Promise<v
   });
 }
 
+function shouldQueueStop(session: SessionWithTask, pending: readonly QueueRecord[]): boolean {
+  return (
+    !isOnline.value ||
+    isLocalId(session.id) ||
+    pending.some(
+      (item) => item.kind === "edit" && item.resume === true && item.sessionId === session.id,
+    )
+  );
+}
+
 export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
   const offline = useOfflineStore();
   const stoppedAt = new Date(serverNowMs()).toISOString();
   await persistTimerAction(async () => {
-    if (!isOnline.value || sessions.some((session) => isLocalId(session.id))) {
-      await offline.enqueueStopAll(sessions, stoppedAt);
-      return;
-    }
-    await Promise.all(
-      sessions.map(async (session) => {
+    const queued = sessions.filter((session) => shouldQueueStop(session, offline.pending));
+    const direct = sessions.filter((session) => !shouldQueueStop(session, offline.pending));
+    await Promise.all([
+      ...(queued.length > 0 ? [offline.enqueueStopAll(queued, stoppedAt)] : []),
+      ...direct.map(async (session) => {
         await offline.flushNoteFor(session.id);
         const idempotencyKey = crypto.randomUUID();
         try {
@@ -69,7 +83,7 @@ export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
           });
         }
       }),
-    );
+    ]);
   });
 }
 

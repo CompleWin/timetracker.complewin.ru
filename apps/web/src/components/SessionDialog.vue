@@ -24,7 +24,7 @@ import { RouterLink } from "vue-router";
 import * as api from "../api.ts";
 import { isOnline } from "../connection.ts";
 import { hasKnownOverlap } from "../offline/projection.ts";
-import { endsTimer, isLocalId, StorageWriteError } from "../offline/types.ts";
+import { changesTaskTimeline, isLocalId, StorageWriteError } from "../offline/types.ts";
 import { serverNowMs } from "../server-clock.ts";
 import {
   editedTime,
@@ -243,7 +243,7 @@ function shouldQueueWrite(): boolean {
   const taskId = targetTaskId.value;
   return offline.pending.some(
     (item) =>
-      (taskId !== undefined && item.taskId === taskId && endsTimer(item)) ||
+      (taskId !== undefined && item.taskId === taskId && changesTaskTimeline(item)) ||
       (sessionId !== undefined &&
         (item.kind === "stop" || item.kind === "edit") &&
         item.sessionId === sessionId),

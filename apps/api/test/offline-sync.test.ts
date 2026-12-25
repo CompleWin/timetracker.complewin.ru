@@ -469,6 +469,93 @@ describe("заголовок Idempotency-Key", () => {
     );
   });
 
+  it("11. устаревший Idempotency-Key старше 30 дней очищается при новой записи, а свежие и чужие ключи сохраняются", async () => {
+    const day0 = { now: "2026-10-01T10:00:00.000Z" };
+    const day16 = { now: "2026-10-17T10:00:00.000Z" };
+    const day31 = { now: "2026-11-01T10:00:01.000Z" };
+
+    const { session: firstSession } = await loginAs({ telegramId: 101 }, day0);
+    const firstTask = await createTask(firstSession, { title: "Задача 1" }, day0);
+    const { session: secondSession } = await loginAs({ telegramId: 102 }, day0);
+    const secondTask = await createTask(secondSession, { title: "Задача 2" }, day0);
+
+    const firstCreated = await requestAddSession(
+      firstSession,
+      firstTask.id,
+      { startedAt: "2026-10-01T09:00:00.000Z", endedAt: "2026-10-01T09:30:00.000Z" },
+      withKey("old-key", day0),
+    );
+    expect(firstCreated.status).toBe(201);
+    const firstOldId = (firstCreated.body.session as SessionWithRun).id;
+
+    const secondCreated = await requestAddSession(
+      secondSession,
+      secondTask.id,
+      { startedAt: "2026-10-01T09:00:00.000Z", endedAt: "2026-10-01T09:30:00.000Z" },
+      withKey("old-key", day0),
+    );
+    expect(secondCreated.status).toBe(201);
+    const secondOldId = (secondCreated.body.session as SessionWithRun).id;
+
+    const freshEdited = await requestEditSession(
+      firstSession,
+      firstOldId,
+      { note: "Свежая" },
+      withKey("fresh-key", day16),
+    );
+    expect(freshEdited).toMatchObject({
+      status: 200,
+      body: { session: { id: firstOldId, note: "Свежая" } },
+    });
+    // Продлеваем сессию второго пользователя без записи новых ключей.
+    expect(await getTimerSession(secondSession, secondOldId, day16)).toMatchObject({
+      status: 200,
+    });
+
+    // Новая запись спустя 31 день очищает ключи пользователя старше 30 дней.
+    expect(
+      await requestEditSession(
+        firstSession,
+        firstOldId,
+        { note: "Актуальная" },
+        withKey("cleanup-trigger", day31),
+      ),
+    ).toMatchObject({ status: 200, body: { session: { id: firstOldId, note: "Актуальная" } } });
+
+    // Ключ возрастом 15 дней сохранён и не откатывает более свежую правку.
+    expect(
+      await requestEditSession(
+        firstSession,
+        firstOldId,
+        { note: "Откат" },
+        withKey("fresh-key", day31),
+      ),
+    ).toMatchObject({ status: 200, body: { session: { id: firstOldId, note: "Свежая" } } });
+    expect(await getTimerSession(firstSession, firstOldId, day31)).toMatchObject({
+      body: { session: { note: "Актуальная" } },
+    });
+
+    // Ключ другого пользователя не затронут.
+    expect(
+      await requestAddSession(
+        secondSession,
+        secondTask.id,
+        { startedAt: "2026-11-01T09:00:00.000Z", endedAt: "2026-11-01T09:10:00.000Z" },
+        withKey("old-key", day31),
+      ),
+    ).toMatchObject({ status: 201, body: { session: { id: secondOldId } } });
+
+    // Удалённый старый ключ первого пользователя выполняется заново.
+    const recreated = await requestAddSession(
+      firstSession,
+      firstTask.id,
+      { startedAt: "2026-11-01T09:00:00.000Z", endedAt: "2026-11-01T09:10:00.000Z" },
+      withKey("old-key", day31),
+    );
+    expect(recreated.status).toBe(201);
+    expect((recreated.body.session as SessionWithRun).id).not.toBe(firstOldId);
+  });
+
   it("11. Idempotency-Key длиной 128 символов допустим на всех четырёх маршрутах", async () => {
     const { session, task } = await loginWithTask();
     const maxKey = "k".repeat(MAX_KEY_LENGTH);

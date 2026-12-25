@@ -88,10 +88,13 @@ export type EditQueueRecord = QueueRecordBase & {
 
 export type QueueRecord = StartQueueRecord | CreateQueueRecord | StopQueueRecord | EditQueueRecord;
 
-export function endsTimer(record: QueueRecord): boolean {
+export function changesTaskTimeline(record: QueueRecord): boolean {
+  if (record.kind !== "edit") return true;
   return (
-    record.kind === "stop" ||
-    (record.kind === "edit" && record.baseEndedAt === null && record.changes.endedAt !== undefined)
+    record.changes.startedAt !== undefined ||
+    record.changes.endedAt !== undefined ||
+    record.resume === true ||
+    (record.replaceSessionIds?.length ?? 0) > 0
   );
 }
 

@@ -8,6 +8,7 @@ import {
   shortDateRu,
 } from "./helpers/afternoon.ts";
 import {
+  activeTimers,
   addSession,
   archiveProject,
   archiveTask,
@@ -34,13 +35,14 @@ import {
   queueBanner,
   STATUS_FAILED,
   STATUS_OFFLINE_SAVED,
+  STATUS_RETRY,
   STATUS_SENDING,
   stopTaskTimer,
   SYNC_TIMEOUT_MS,
   unsentDialog,
   waitRealMs,
 } from "./helpers/offline-queue.ts";
-import { openPicker, pickerTrigger, startFromPicker } from "./helpers/picker.ts";
+import { openPicker, pickerTrigger, startFromPicker, stopTimerButton } from "./helpers/picker.ts";
 import { boxOf, expectBox, expectPx, widthOf } from "./helpers/picker-size.ts";
 import {
   isControlledByServiceWorker,
@@ -49,7 +51,16 @@ import {
 } from "./helpers/service-worker.ts";
 import { openTaskPage } from "./helpers/task-page.ts";
 import { sessionBlock } from "./helpers/timeline.ts";
-import { button, chooseRadio, dialog, field, heading, island, textOf } from "./helpers/ui.ts";
+import {
+  button,
+  chooseRadio,
+  dialog,
+  field,
+  heading,
+  island,
+  runningNow,
+  textOf,
+} from "./helpers/ui.ts";
 import { urlMatching } from "./helpers/url.ts";
 
 const ZONE = afternoonZone();
@@ -1142,4 +1153,197 @@ test("14. при наличии отклонённой записи кнопка
   await expect
     .poll(() => getTaskSessionsWithDuration(secondDevice, run.id), { timeout: SYNC_TIMEOUT_MS })
     .toHaveLength(1);
+});
+
+test("14. остановка возобновлённого из конфликта таймера во время паузы 429 завершает его на сервере", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, task.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+  await context.setOffline(true);
+  await startFromPicker(page, task.title);
+  await expect(stopTimerButton(runningNow(page), task.title)).toBeVisible();
+
+  await waitRealMs(1_100);
+  await startTimer(secondDevice, task.id);
+  await waitRealMs(1_100);
+  const logged = await stopTaskTimer(secondDevice, task.id);
+
+  await context.setOffline(false);
+  const modal = await openUnsentDialog(page);
+
+  let patchAttempts = 0;
+  await context.route(urlMatching(`/api/sessions/${logged.id}`), async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.continue();
+      return;
+    }
+    patchAttempts += 1;
+    if (patchAttempts === 1) {
+      await route.fulfill({
+        status: 429,
+        headers: { "retry-after": "4", "x-server-now": new Date().toISOString() },
+        json: { error: { code: "rate_limited", message: "Retry later" } },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  try {
+    await modal.getByRole("button", { name: /^Сохранить / }).click();
+    await expect(modal).toBeHidden();
+    await expectQueueBanner(page, STATUS_RETRY);
+    const stop = stopTimerButton(runningNow(page), task.title);
+    await expect(stop).toBeVisible();
+
+    await stop.click();
+    await expect(runningNow(page)).toHaveCount(0);
+    await expectNoQueueBanner(page);
+  } finally {
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+  }
+
+  expect(patchAttempts).toBe(2);
+  expect(await activeTimers(secondDevice)).toEqual([]);
+  const sessions = await getTaskSessionsWithDuration(secondDevice, task.id);
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]?.id).toBe(logged.id);
+  expect(sessions[0]?.endedAt).not.toBeNull();
+});
+
+test("14. остановка локального старта до повтора после 429 сохраняет завершённую сессию вместо ложного пересечения", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, task.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+  await context.setOffline(true);
+  await startFromPicker(page, task.title);
+  await expect(stopTimerButton(runningNow(page), task.title)).toBeVisible();
+  await page.getByRole("button", { name: new RegExp(`^Изменить сессию ${task.title}, `) }).click();
+  const editStart = dialog(page, "Сессия");
+  await field(editStart, "Начало").fill(localInput(ZONE, "09:00"));
+  await button(editStart, "Сохранить").click();
+  await expect(editStart).toBeHidden();
+
+  let startAttempts = 0;
+  await context.route(urlMatching(`/api/tasks/${task.id}/start`), async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    startAttempts += 1;
+    if (startAttempts === 1) {
+      await route.fulfill({
+        status: 429,
+        headers: { "retry-after": "4", "x-server-now": new Date().toISOString() },
+        json: { error: { code: "rate_limited", message: "Retry later" } },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  try {
+    await context.setOffline(false);
+    await expectQueueBanner(page, STATUS_RETRY);
+
+    await sessionBlock(page, task.title, "09:00–идёт").click();
+    const finishForm = dialog(page, "Сессия");
+    await field(finishForm, "Конец").fill(localInput(ZONE, "09:10"));
+    await button(finishForm, "Сохранить").click();
+    await expect(finishForm).toBeHidden();
+
+    const later = await addLocalSession(secondDevice, ZONE, task.id, {
+      start: "09:20",
+      end: "09:40",
+      note: "Поздняя в журнале",
+    });
+
+    await expectNoQueueBanner(page);
+    expect(startAttempts).toBe(2);
+    const sessions = await getTaskSessionsWithDuration(secondDevice, task.id);
+    expect(sessions).toHaveLength(2);
+    expect(sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ startedAt: utcIso("09:00"), durationSec: 600 }),
+        expect.objectContaining({
+          id: later.id,
+          startedAt: utcIso("09:20"),
+          durationSec: 1_200,
+          note: "Поздняя в журнале",
+        }),
+      ]),
+    );
+  } finally {
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+
+test("14. правка времени локальной сессии в открытом диалоге «Сессия» после отклонения 409 отправляет исправленный интервал", async ({
+  page,
+  context,
+  secondDevice,
+}) => {
+  await loginBothDevices(page, secondDevice);
+  const task = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, task.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+  await context.setOffline(true);
+  await addManualSessionOnHome(page, ZONE, {
+    taskTitle: task.title,
+    start: "09:00",
+    end: "09:30",
+    note: "Локальная",
+  });
+
+  await sessionBlock(page, task.title, LOCAL_INTERVAL).click();
+  const form = dialog(page, "Сессия");
+  await expect(form).toBeVisible();
+
+  const logged = await addLocalSession(secondDevice, ZONE, task.id, {
+    start: "09:15",
+    end: "09:45",
+    note: LOGGED_NOTE,
+  });
+
+  await context.setOffline(false);
+  await expectQueueBanner(page, STATUS_FAILED);
+
+  await field(form, "Конец").fill(localInput(ZONE, "09:10"));
+  await button(form, "Сохранить").click();
+  await expect(form).toBeHidden();
+  await expectNoQueueBanner(page);
+
+  const sessions = await getTaskSessionsWithDuration(secondDevice, task.id);
+  expect(sessions).toHaveLength(2);
+  expect(sessions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        startedAt: utcIso("09:00"),
+        durationSec: 600,
+        note: "Локальная",
+      }),
+      expect.objectContaining({
+        id: logged.id,
+        startedAt: utcIso("09:15"),
+        durationSec: 1_800,
+        note: LOGGED_NOTE,
+      }),
+    ]),
+  );
 });

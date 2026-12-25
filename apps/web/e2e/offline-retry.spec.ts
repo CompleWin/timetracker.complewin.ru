@@ -578,4 +578,114 @@ test.describe("Повторная отправка и сверка офлайн-
     expect(createdAt[0]).toBeGreaterThanOrEqual(retry.deadline());
     expect(await getTaskSessionsWithDuration(page, task.id)).toHaveLength(2);
   });
+
+  test("ручная сессия и правка соседней сессии дожидаются повтора правки времени завершённой сессии после 429", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Anki" });
+    const first = await addLocalSession(page, ZONE, task.id, { start: "09:00", end: "09:30" });
+    const second = await addLocalSession(page, ZONE, task.id, { start: "09:40", end: "10:00" });
+    await page.goto("/");
+    await expect(sessionBlock(page, task.title, "09:00–09:30")).toBeVisible();
+    await expect(sessionBlock(page, task.title, "09:40–10:00")).toBeVisible();
+
+    const retry = await failFirst(context, [`/api/sessions/${first.id}`], "PATCH", 429, 5);
+    const createdAt: number[] = [];
+    const editedAt: number[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && path === `/api/tasks/${task.id}/sessions`) {
+        createdAt.push(Date.now());
+      }
+      if (request.method() === "PATCH" && path === `/api/sessions/${second.id}`) {
+        editedAt.push(Date.now());
+      }
+    });
+
+    await sessionBlock(page, task.title, "09:00–09:30").click();
+    const firstForm = dialog(page, "Сессия");
+    await field(firstForm, "Конец").fill(localInput(ZONE, "09:15"));
+    await button(firstForm, "Сохранить").click();
+    await expect(firstForm).toBeHidden();
+    await expectQueueBanner(page, STATUS_RETRY);
+    await expect(sessionBlock(page, task.title, "09:00–09:15")).toBeVisible();
+
+    await addManualSessionOnHome(page, ZONE, {
+      taskTitle: task.title,
+      start: "09:18",
+      end: "09:25",
+      note: "В окне после правки",
+    });
+
+    await sessionBlock(page, task.title, "09:40–10:00").click();
+    const secondForm = dialog(page, "Сессия");
+    await field(secondForm, "Начало").fill(localInput(ZONE, "09:27"));
+    await button(secondForm, "Сохранить").click();
+    await expect(secondForm).toBeHidden();
+
+    expect(Date.now()).toBeLessThan(retry.deadline());
+    expect(createdAt).toEqual([]);
+    expect(editedAt).toEqual([]);
+
+    await expectNoQueueBanner(page);
+    await retry.expectOneRetry();
+    expect(createdAt).toHaveLength(1);
+    expect(createdAt[0]).toBeGreaterThanOrEqual(retry.deadline());
+    expect(editedAt).toHaveLength(1);
+    expect(editedAt[0]).toBeGreaterThanOrEqual(retry.deadline());
+
+    const sessions = await getTaskSessionsWithDuration(page, task.id);
+    expect(sessions).toHaveLength(3);
+    expect(sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.id, durationSec: 900 }),
+        expect.objectContaining({ note: "В окне после правки", durationSec: 420 }),
+        expect.objectContaining({ id: second.id, durationSec: 1_980 }),
+      ]),
+    );
+  });
+
+  test("18. «Остановить все» с сетью при одном локальном таймере останавливает серверный таймер прямым запросом без тела", async ({
+    page,
+    context,
+  }) => {
+    const serverTask = await createTask(page, { title: "Серверный" });
+    const localTask = await createTask(page, { title: "Локальный" });
+    const serverRunning = await startTimer(page, serverTask.id);
+    await page.goto("/");
+    await expect(stopTimerButton(runningNow(page), serverTask.title)).toBeVisible();
+    await expectPickerTasksLoaded(page, localTask.title);
+
+    const retry = await failFirst(context, [`/api/tasks/${localTask.id}/start`], "POST", 429, 4);
+    await startFromPicker(page, localTask.title);
+    await expectQueueBanner(page, STATUS_RETRY);
+    const timers = region(page, "Сейчас идут · 2");
+    await expect(stopTimerButton(timers, localTask.title)).toBeVisible();
+
+    const serverStops: { body: string | null; runId: string | undefined }[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/sessions/${serverRunning.id}/stop`
+      ) {
+        serverStops.push({
+          body: request.postData(),
+          runId: request.headers()["x-stt-run-id"],
+        });
+      }
+    });
+
+    await button(timers, "Остановить все").click();
+    await expect(runningNow(page)).toHaveCount(0);
+    await expect.poll(() => activeTimers(page), { timeout: SYNC_TIMEOUT_MS }).toHaveLength(0);
+    expect(serverStops).toHaveLength(1);
+    expect(serverStops[0]?.body ?? "").toBe("");
+    expect(serverStops[0]?.runId).toBe(serverRunning.id);
+
+    await expectNoQueueBanner(page);
+    await retry.expectOneRetry();
+    expect(await activeTimers(page)).toHaveLength(0);
+    expect(await getTaskSessionsWithDuration(page, localTask.id)).toHaveLength(1);
+  });
 });

@@ -3,11 +3,13 @@ import * as api from "../api.ts";
 import { changeQueue } from "./db.ts";
 import { pendingRecords } from "./projection.ts";
 import {
-  endsTimer,
+  changesTaskTimeline,
   isLocalId,
+  type CreateQueueRecord,
   type EditQueueRecord,
   type QueueFailure,
   type QueueRecord,
+  type StartQueueRecord,
 } from "./types.ts";
 import { applyLocalEdit, endedAfterStart } from "./local-edit.ts";
 
@@ -106,22 +108,21 @@ async function syncUserQueue(
 
   while (isOwner()) {
     const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
-      // A restart has its own local ID and may already have become a completed interval.
-      const waitingForStop = new Set<string>();
+      // Any pending interval change on a task can affect server overlap or running-timer checks
+      // for subsequent time-changing records of that same task.
+      const blockedTasks = new Set<string>();
       const next = pendingRecords(records).find((item) => {
-        const waitsForStop = waitingForStop.has(item.taskId);
-        if (endsTimer(item)) waitingForStop.add(item.taskId);
-        if (blockedTargets.has(targetOf(item))) return false;
-        if (item.kind === "start" || item.kind === "create") return !waitsForStop;
-        if (isLocalId(item.sessionId)) return false;
-        if (
-          item.kind === "edit" &&
-          (item.changes.startedAt !== undefined ||
-            item.changes.endedAt !== undefined ||
-            item.resume)
-        ) {
-          return !waitsForStop;
+        const changesTime = changesTaskTimeline(item);
+        const taskBlocked = blockedTasks.has(item.taskId);
+        if (blockedTargets.has(targetOf(item))) {
+          if (changesTime) blockedTasks.add(item.taskId);
+          return false;
         }
+        if (item.kind !== "start" && item.kind !== "create" && isLocalId(item.sessionId)) {
+          if (changesTime) blockedTasks.add(item.taskId);
+          return false;
+        }
+        if (changesTime && taskBlocked) return false;
         return true;
       });
       if (next === undefined || next.attempted) return { result: next };
@@ -344,6 +345,22 @@ async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise
           remove.push(item.id);
         }
       }
+      if (
+        remove.length > 0 &&
+        failure.code !== "task_archived" &&
+        failure.code !== "not_found" &&
+        intervalChanged(record, local)
+      ) {
+        const retry: QueueRecord = {
+          ...local,
+          idempotencyKey: crypto.randomUUID(),
+          status: "pending",
+          attempted: false,
+          retryAt: undefined,
+          failure: undefined,
+        };
+        return { result: undefined, put: [retry], remove };
+      }
       rejected = local;
     } else if (record.kind === "edit") {
       rejected = reconcileRejectedEdit(record, failure);
@@ -351,6 +368,14 @@ async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise
     const failed: QueueRecord = { ...rejected, status: "failed", attempted: false, failure };
     return { result: undefined, put: [failed], remove };
   });
+}
+
+function intervalChanged(
+  before: StartQueueRecord | CreateQueueRecord,
+  after: StartQueueRecord | CreateQueueRecord,
+): boolean {
+  if (before.kind !== after.kind || before.startedAt !== after.startedAt) return true;
+  return before.kind === "create" && after.kind === "create" && before.endedAt !== after.endedAt;
 }
 
 function reconcileRejectedEdit(record: EditQueueRecord, failure: QueueFailure): EditQueueRecord {

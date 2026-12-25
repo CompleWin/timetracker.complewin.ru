@@ -512,6 +512,27 @@ export const useOfflineStore = defineStore("offline", () => {
             );
             const link = links.get(session.id);
             if (isLocalId(session.id) && !link && !local) throw new StorageWriteError();
+            if (local && local.status === "failed") {
+              const finished = applyLocalEdit(
+                local,
+                { endedAt: endedAfterStart(local.startedAt, stoppedAt) },
+                {},
+              );
+              const terminal =
+                local.failure?.code === "task_archived" || local.failure?.code === "not_found";
+              put.push(
+                terminal
+                  ? { ...finished, status: "failed", attempted: false, failure: local.failure }
+                  : {
+                      ...finished,
+                      status: "pending",
+                      attempted: false,
+                      retryAt: undefined,
+                      failure: undefined,
+                    },
+              );
+              continue;
+            }
             if (local && !local.attempted) {
               put.push(
                 applyLocalEdit(local, { endedAt: endedAfterStart(local.startedAt, stoppedAt) }, {}),
@@ -607,6 +628,26 @@ export const useOfflineStore = defineStore("offline", () => {
           );
           const link = links.get(session.id);
           if (isLocalId(session.id) && !link && !local) throw new StorageWriteError();
+          if (local && local.status === "failed") {
+            const updated = applyLocalEdit(local, changes, fieldEditedAt);
+            const timeChanged = changes.startedAt !== undefined || changes.endedAt !== undefined;
+            const terminal =
+              local.failure?.code === "task_archived" || local.failure?.code === "not_found";
+            return {
+              result: undefined,
+              put: [
+                timeChanged && !terminal
+                  ? {
+                      ...updated,
+                      status: "pending",
+                      attempted: false,
+                      retryAt: undefined,
+                      failure: undefined,
+                    }
+                  : { ...updated, status: "failed", attempted: false, failure: local.failure },
+              ],
+            };
+          }
           if (local && !local.attempted) {
             return { result: undefined, put: [applyLocalEdit(local, changes, fieldEditedAt)] };
           }
