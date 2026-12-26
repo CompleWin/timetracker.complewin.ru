@@ -49,8 +49,8 @@ function trackerLink(text: string): InlineButton {
   return { text, url: testEnv.APP_URL };
 }
 
-function stopButton(title: string, sessionId: string): InlineButton {
-  return callbackButton(`⏹ ${title}`, `stop:${sessionId}`);
+function stopButton(title: string, runId: string | null): InlineButton {
+  return callbackButton(`⏹ ${title}`, `stop:${runId}`);
 }
 
 async function startTask(
@@ -135,7 +135,7 @@ describe("/status и /stop", () => {
     expect(answer.text).toBe("Nothing is running right now.");
   });
 
-  it("5. /status при Anki 42:10 и Беговой дорожке 15:00: строки по startedAt и кнопки stop:<id>", async () => {
+  it("18. /status при Anki 42:10 и Беговой дорожке 15:00: строки по startedAt и кнопки stop:<runId>", async () => {
     const { session, sender } = await loginWithoutBotAccess(IVAN);
     const { anki, treadmill } = await startTwoTimers(session);
 
@@ -148,12 +148,12 @@ describe("/status и /stop", () => {
       "▶ Беговая дорожка — 0:15:00",
     ]);
     expect(buttonsOf(status)).toEqual([
-      stopButton("Anki", anki.id),
-      stopButton("Беговая дорожка", treadmill.id),
+      stopButton("Anki", anki.runId),
+      stopButton("Беговая дорожка", treadmill.runId),
     ]);
   });
 
-  it("5. /stop при двух таймерах: «Что остановить?» и кнопки stop:<id> по startedAt", async () => {
+  it("18. /stop при двух таймерах: «Что остановить?» и кнопки stop:<runId> по startedAt", async () => {
     const { session, sender } = await loginWithoutBotAccess(IVAN);
     const { anki, treadmill } = await startTwoTimers(session);
 
@@ -161,19 +161,19 @@ describe("/status и /stop", () => {
 
     expect(question.text).toBe("Что остановить?");
     expect(buttonsOf(question)).toEqual([
-      stopButton("Anki", anki.id),
-      stopButton("Беговая дорожка", treadmill.id),
+      stopButton("Anki", anki.runId),
+      stopButton("Беговая дорожка", treadmill.runId),
     ]);
   });
 });
 
-describe("кнопка stop:<sessionId>", () => {
+describe("кнопка stop:<runId>", () => {
   it("6. останавливает идущую сессию, отвечает «Остановлено: Anki — 0:42:10» и оставляет в сообщении вторую кнопку", async () => {
     const { session, sender } = await loginWithoutBotAccess(IVAN);
     const { anki, treadmill } = await startTwoTimers(session);
     const status = await reply(sender, "/status");
 
-    const press = await pressButton(sender, status, `stop:${anki.id}`, STATUS_AT);
+    const press = await pressButton(sender, status, `stop:${anki.runId}`, STATUS_AT);
 
     expect(press.response.status).toBe(200);
     expect(await getTimerSession(session, anki.id)).toMatchObject({
@@ -187,7 +187,7 @@ describe("кнопка stop:<sessionId>", () => {
       {
         chatId: String(IVAN),
         messageId: status.messageId,
-        buttons: [stopButton("Беговая дорожка", treadmill.id)],
+        buttons: [stopButton("Беговая дорожка", treadmill.runId)],
       },
     ]);
   });
@@ -196,9 +196,9 @@ describe("кнопка stop:<sessionId>", () => {
     const { session, sender } = await loginWithoutBotAccess(IVAN);
     const { anki } = await startTwoTimers(session);
     const status = await reply(sender, "/status");
-    await pressButton(sender, status, `stop:${anki.id}`, STATUS_AT);
+    await pressButton(sender, status, `stop:${anki.runId}`, STATUS_AT);
 
-    const repeat = await pressButton(sender, status, `stop:${anki.id}`, STATUS_AT);
+    const repeat = await pressButton(sender, status, `stop:${anki.runId}`, STATUS_AT);
 
     expect(repeat.response.status).toBe(200);
     expect(bot.callbackAnswers().at(-1)).toEqual({
@@ -211,9 +211,9 @@ describe("кнопка stop:<sessionId>", () => {
     const stranger = await loginWithoutBotAccess(STRANGER);
     const foreign = await startTask(stranger.session, "Чужая задача");
     const { sender } = await loginWithoutBotAccess(IVAN);
-    const message = messageWithButton(sender, stopButton("Чужая задача", foreign.id));
+    const message = messageWithButton(sender, stopButton("Чужая задача", foreign.runId));
 
-    const press = await pressButton(sender, message, `stop:${foreign.id}`, STATUS_AT);
+    const press = await pressButton(sender, message, `stop:${foreign.runId}`, STATUS_AT);
 
     expect(bot.callbackAnswers()).toEqual([{ queryId: press.queryId, text: ALREADY_STOPPED }]);
     expect(await getTimerSession(stranger.session, foreign.id, STATUS_AT)).toMatchObject({

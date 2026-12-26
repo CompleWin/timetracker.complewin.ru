@@ -1,5 +1,15 @@
-import { elapsedSec, type Session, type SessionWithTask } from "@stt/shared";
-import { HttpError } from "./api.ts";
+import {
+  elapsedSec,
+  type Session,
+  type SessionChange,
+  type SessionWithTask,
+  type Task,
+} from "@stt/shared";
+import * as api from "./api.ts";
+import { isOnline } from "./connection.ts";
+import { isLocalId, StorageWriteError } from "./offline/types.ts";
+import { serverNowMs } from "./server-clock.ts";
+import { useOfflineStore } from "./stores/offline.ts";
 
 const CONFLICT_STATUS = 409;
 
@@ -15,7 +25,104 @@ export async function changeTimer(change: () => Promise<unknown>): Promise<void>
   try {
     await change();
   } catch (error) {
-    if (!(error instanceof HttpError && error.status === CONFLICT_STATUS)) throw error;
+    if (!(error instanceof api.HttpError && error.status === CONFLICT_STATUS)) throw error;
+  }
+}
+
+export async function startTaskTimer(task: Task, activeCount: number): Promise<void> {
+  const offline = useOfflineStore();
+  const startedAt = new Date(serverNowMs()).toISOString();
+  await persistTimerAction(async () => {
+    if (!isOnline.value || offline.hasPendingSessionChange(task.id)) {
+      await offline.enqueueStart(task, startedAt, activeCount);
+      return;
+    }
+    const idempotencyKey = crypto.randomUUID();
+    let change: SessionChange;
+    try {
+      change = await api.startTimer(task.id, undefined, { idempotencyKey });
+    } catch (error) {
+      await offline.enqueueStart(task, startedAt, activeCount, {
+        idempotencyKey,
+        retryAt: api.retryAt(error),
+        attempted: !(error instanceof api.HttpError && error.status === 429),
+      });
+      return;
+    }
+    await offline.confirmDirectChange({
+      record: {
+        kind: "start",
+        taskTitle: task.title,
+        projectId: task.projectId,
+        idempotencyKey,
+      },
+      change,
+    });
+  });
+}
+
+function shouldQueueStop(
+  session: SessionWithTask,
+  offline: ReturnType<typeof useOfflineStore>,
+): boolean {
+  return (
+    !isOnline.value ||
+    isLocalId(session.id) ||
+    offline.hasPendingSessionChange(session.task.id, session.id)
+  );
+}
+
+export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
+  const offline = useOfflineStore();
+  const stoppedAt = new Date(serverNowMs()).toISOString();
+  await persistTimerAction(async () => {
+    const queued = sessions.filter((session) => shouldQueueStop(session, offline));
+    const direct = sessions.filter((session) => !shouldQueueStop(session, offline));
+    await Promise.all([
+      ...(queued.length > 0 ? [offline.enqueueStopAll(queued, stoppedAt)] : []),
+      ...direct.map(async (session) => {
+        await offline.flushNoteFor(session.id);
+        const idempotencyKey = crypto.randomUUID();
+        let change: SessionChange | undefined;
+        try {
+          await changeTimer(async () => {
+            change = await api.stopSession(session.id, undefined, {
+              idempotencyKey,
+              runId: session.runId,
+            });
+          });
+        } catch (error) {
+          await offline.enqueueStopAll([session], stoppedAt, {
+            idempotencyKey,
+            retryAt: api.retryAt(error),
+          });
+          return;
+        }
+        if (change !== undefined) {
+          await offline.confirmDirectChange({
+            record: {
+              kind: "stop",
+              sessionId: session.id,
+              startedAt: session.startedAt,
+              taskTitle: session.task.title,
+              projectId: session.task.projectId,
+              idempotencyKey,
+            },
+            change,
+          });
+        }
+      }),
+    ]);
+  });
+}
+
+async function persistTimerAction(action: () => Promise<void>): Promise<void> {
+  const offline = useOfflineStore();
+  try {
+    await action();
+  } catch (error) {
+    if (!(error instanceof StorageWriteError)) throw error;
+    offline.reportStorageError();
   }
 }
 

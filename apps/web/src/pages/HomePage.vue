@@ -11,6 +11,7 @@ import {
   type Task,
 } from "@stt/shared";
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import * as api from "../api.ts";
 import { useAutoRefresh } from "../auto-refresh.ts";
 import LaunchIsland from "../components/LaunchIsland.vue";
@@ -26,14 +27,17 @@ import TaskDialog from "../components/TaskDialog.vue";
 import type { NewTaskRequest } from "../components/TaskPicker.vue";
 import TimelineIsland from "../components/TimelineIsland.vue";
 import TimelineWeek from "../components/TimelineWeek.vue";
+import AppFormError from "../components/ui/AppFormError.vue";
 import AppIsland from "../components/ui/AppIsland.vue";
 import AppSkeleton from "../components/ui/AppSkeleton.vue";
 import { isOnline } from "../connection.ts";
 import { secondsByTask, startedIn } from "../day-sessions.ts";
+import { projectActiveSessions, projectPeriodSessions } from "../offline/projection.ts";
 import { useServerNow } from "../server-clock.ts";
+import { useOfflineStore } from "../stores/offline.ts";
 import { useSessionStore } from "../stores/session.ts";
 import { recentTasks } from "../task-picker.ts";
-import { changeTimer } from "../timers.ts";
+import { changeTimer, startTaskTimer, stopTimers } from "../timers.ts";
 
 type OpenDialog =
   | { kind: "newSession"; range?: SessionRange }
@@ -46,12 +50,14 @@ type OpenDialog =
 const WEEK_DAYS = 7;
 const MS_PER_MINUTE = 60_000;
 
+const { t } = useI18n();
 const account = useSessionStore();
+const offline = useOfflineStore();
 const projects = ref<Project[]>([]);
 const tasks = ref<Task[]>([]);
-const running = ref<SessionWithTask[]>([]);
-const weekSessions = ref<SessionWithTask[]>([]);
-const recentTodaySessions = ref<SessionWithTask[]>([]);
+const serverRunning = ref<SessionWithTask[]>([]);
+const serverWeekSessions = ref<SessionWithTask[]>([]);
+const serverTodaySessions = ref<SessionWithTask[]>([]);
 const hiddenGaps = shallowRef<HiddenGap[]>([]);
 const pendingHiddenGaps = shallowRef<HiddenGap[]>([]);
 const notionDatabases = ref<NotionDatabase[]>([]);
@@ -86,6 +92,40 @@ const week = computed(() =>
   calendarWeek(browsedWeek.value ?? selectedDay.value.from, timeZone.value),
 );
 const summaryDays = computed(() => lastDays(selectedDay.value.from, timeZone.value, WEEK_DAYS));
+
+const tasksById = computed(() => new Map(tasks.value.map((task) => [task.id, task])));
+const running = computed(() =>
+  applyLiveNotes(
+    projectActiveSessions(serverRunning.value, offline.records, tasksById.value, now.value),
+  ),
+);
+const weekSessions = computed(() => {
+  const fromMs = Date.parse(summaryDays.value[0]?.from ?? selectedDay.value.from);
+  const toMs = Date.parse(selectedDay.value.to);
+  return applyLiveNotes(
+    projectPeriodSessions(
+      serverWeekSessions.value,
+      offline.records,
+      tasksById.value,
+      fromMs,
+      toMs,
+      now.value,
+    ),
+  );
+});
+const recentTodaySessions = computed(() =>
+  applyLiveNotes(
+    projectPeriodSessions(
+      serverTodaySessions.value,
+      offline.records,
+      tasksById.value,
+      Date.parse(today.value.from),
+      Date.parse(today.value.to),
+      now.value,
+    ),
+  ),
+);
+
 const selectedSessions = computed(() => startedIn(selectedDay.value, weekSessions.value));
 const todaySessions = computed(() => startedIn(today.value, recentTodaySessions.value));
 const todaySecByTask = computed(() => secondsByTask(todaySessions.value, now.value));
@@ -94,13 +134,83 @@ const projectsById = computed(
   () => new Map(projects.value.map((project) => [project.id, project])),
 );
 const activeProjects = computed(() => projects.value.filter((project) => !project.archived));
+// Manual input can target any date, including cached task journals and pending sessions outside the displayed week.
+const knownSessions = computed(() =>
+  offline.knownSessions(
+    serverWeekSessions.value,
+    serverTodaySessions.value,
+    serverRunning.value,
+    tasksById.value,
+    now.value,
+  ),
+);
 
 const lastStartedTaskId = computed(() => recentTasks(tasks.value, 1)[0]?.id ?? null);
 
-onMounted(reload);
-onMounted(loadNotionDatabases);
+onMounted(() => {
+  hydrateFromSnapshot();
+  void reload();
+  void loadNotionDatabases();
+});
 useAutoRefresh(reload);
 watch([today, selectedDay], reloadDays);
+watch(
+  () => offline.snapshot?.lastConfirmation,
+  () => {
+    latestReload++;
+    latestDayReload++;
+    hydrateFromSnapshot();
+  },
+);
+watch(
+  () => offline.syncVersion,
+  () => {
+    if (isOnline.value && account.user !== null) void reload();
+  },
+);
+watch(
+  () => account.user?.id,
+  () => {
+    hydrateFromSnapshot();
+    if (account.user !== null) void reload();
+  },
+);
+
+function applyLiveNotes(sessions: SessionWithTask[]): SessionWithTask[] {
+  const notes = offline.liveNotes;
+  if (Object.keys(notes).length === 0) return sessions;
+  return sessions.map((session) => {
+    const live = notes[session.id];
+    return live === undefined ? session : { ...session, note: live.text };
+  });
+}
+
+function hydrateFromSnapshot(): void {
+  const snap = offline.snapshot;
+  if (snap === null || snap.userId !== account.user?.id) return;
+  projects.value = snap.projects;
+  tasks.value = snap.tasks;
+  serverRunning.value = snap.activeSessions;
+  if (snap.lastDay !== null) {
+    const savedDay = snap.lastDay.day;
+    if (!isOnline.value && (savedDay.from !== today.value.from || savedDay.to !== today.value.to)) {
+      pastDay.value = savedDay;
+    }
+    serverWeekSessions.value = snap.lastDay.weekSessions;
+    serverTodaySessions.value = snap.lastDay.todaySessions;
+    hiddenGaps.value = snap.lastDay.hiddenGaps;
+    loadedDay.value = savedDay;
+    failedDay.value = undefined;
+  }
+  if (
+    snap.tasks.length > 0 ||
+    snap.projects.length > 0 ||
+    snap.activeSessions.length > 0 ||
+    snap.lastDay !== null
+  ) {
+    loaded.value = true;
+  }
+}
 
 function selectDay(day: DayRange): void {
   browsedWeek.value = undefined;
@@ -119,24 +229,39 @@ function moveWeek(direction: -1 | 1): void {
 }
 
 async function reload(): Promise<void> {
-  await Promise.all([reloadOverview(), reloadDays()]);
+  const liveNotes = offline.liveNotes;
+  const [overviewLoaded, daysLoaded] = await Promise.all([reloadOverview(), reloadDays()]);
+  if (overviewLoaded && daysLoaded) offline.clearRefreshedNotes(liveNotes);
 }
 
-async function reloadOverview(): Promise<void> {
+async function reloadOverview(): Promise<boolean> {
   const reloadNumber = ++latestReload;
-  const [nextProjects, nextTasks, nextRunning] = await Promise.all([
-    api.fetchProjects("all"),
-    api.fetchTasks("false"),
-    api.fetchActiveSessions(),
-  ]);
-  if (reloadNumber !== latestReload) return;
-  projects.value = nextProjects;
-  tasks.value = nextTasks;
-  running.value = nextRunning;
-  loaded.value = true;
+  try {
+    const [nextProjects, nextTasks, nextRunning] = await Promise.all([
+      api.fetchProjects("all"),
+      api.fetchTasks("false"),
+      api.fetchActiveSessions(),
+    ]);
+    if (reloadNumber !== latestReload) return false;
+    projects.value = nextProjects;
+    tasks.value = nextTasks;
+    serverRunning.value = nextRunning;
+    loaded.value = true;
+    if (account.user !== null) {
+      offline.saveHomeOverview(account.user, nextProjects, nextTasks, nextRunning);
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof api.HttpError && error.status === 401) {
+      offline.pauseForUnauthorized();
+      return false;
+    }
+    if (error instanceof api.NetworkError) return false;
+    throw error;
+  }
 }
 
-async function reloadDays(): Promise<void> {
+async function reloadDays(): Promise<boolean> {
   const reloadNumber = ++latestDayReload;
   const day = selectedDay.value;
   const current = today.value;
@@ -148,31 +273,56 @@ async function reloadDays(): Promise<void> {
       api.fetchHiddenGaps(day.from, day.to),
       isToday.value ? undefined : api.fetchPeriodSessions(current.from, current.to),
     ]);
-    if (reloadNumber !== latestDayReload) return;
-    weekSessions.value = sessions;
-    recentTodaySessions.value = currentSessions ?? startedIn(current, sessions);
-    hiddenGaps.value = [...gaps, ...hiddenGaps.value.slice(hiddenCount)];
+    if (reloadNumber !== latestDayReload) return false;
+    serverWeekSessions.value = sessions;
+    const nextToday = currentSessions ?? startedIn(current, sessions);
+    serverTodaySessions.value = nextToday;
+    const nextGaps = [...gaps, ...hiddenGaps.value.slice(hiddenCount)];
+    hiddenGaps.value = nextGaps;
     loadedDay.value = day;
     failedDay.value = undefined;
+    if (account.user !== null) {
+      offline.saveHomeDay(
+        account.user,
+        day,
+        !isToday.value,
+        from,
+        day.to,
+        sessions,
+        nextToday,
+        nextGaps,
+      );
+    }
+    return true;
   } catch (error) {
+    if (error instanceof api.HttpError && error.status === 401) {
+      offline.pauseForUnauthorized();
+      return false;
+    }
     if (reloadNumber === latestDayReload) failedDay.value = day;
     if (
       error instanceof api.NetworkError ||
       (error instanceof api.HttpError && error.status >= 500)
     ) {
-      return;
+      return false;
     }
     throw error;
   }
 }
 
 async function loadNotionDatabases(): Promise<void> {
-  notionDatabases.value = (await api.fetchNotionConnection())?.databases ?? [];
+  try {
+    notionDatabases.value = (await api.fetchNotionConnection())?.databases ?? [];
+  } catch (error) {
+    if (error instanceof api.NetworkError) return;
+    if (error instanceof api.HttpError && error.status === 401) return;
+    throw error;
+  }
 }
 
 async function changeAndReload(change: () => Promise<unknown>): Promise<void> {
   await change();
-  await reload();
+  if (isOnline.value) await reload();
 }
 
 async function hideGap(gap: HiddenGap): Promise<void> {
@@ -189,14 +339,12 @@ async function hideGap(gap: HiddenGap): Promise<void> {
 }
 
 function startTask(task: Task): Promise<void> {
-  return changeAndReload(() => changeTimer(() => api.startTimer(task.id)));
+  return changeAndReload(() => changeTimer(() => startTaskTimer(task, running.value.length)));
 }
 
-function createAndStart({ title, projectId }: NewTaskRequest): Promise<void> {
-  return changeAndReload(async () => {
-    const task = await api.createTask({ title, projectId });
-    await changeTimer(() => api.startTimer(task.id));
-  });
+async function createAndStart({ title, projectId }: NewTaskRequest): Promise<void> {
+  const task = await api.createTask({ title, projectId });
+  await startTask(task);
 }
 
 function togglePin(task: Task): Promise<void> {
@@ -206,14 +354,11 @@ function togglePin(task: Task): Promise<void> {
 }
 
 function stopSession(session: SessionWithTask): Promise<void> {
-  return changeAndReload(() => changeTimer(() => api.stopSession(session.id)));
+  return changeAndReload(() => stopTimers([session]));
 }
 
 function stopAll(): Promise<void> {
-  const sessions = running.value;
-  return changeAndReload(() =>
-    Promise.all(sessions.map((session) => changeTimer(() => api.stopSession(session.id)))),
-  );
+  return changeAndReload(() => stopTimers([...running.value]));
 }
 
 function archiveProject(project: Project): Promise<void> {
@@ -239,14 +384,14 @@ async function openDialog(next: OpenDialog): Promise<void> {
 
 async function onSaved(): Promise<void> {
   dialog.value = null;
-  await reload();
+  if (isOnline.value) await reload();
 }
 
 async function onTaskDeleted(id: string): Promise<void> {
   tasks.value = tasks.value.filter((task) => task.id !== id);
-  running.value = running.value.filter((session) => session.taskId !== id);
-  weekSessions.value = weekSessions.value.filter((session) => session.taskId !== id);
-  recentTodaySessions.value = recentTodaySessions.value.filter((session) => session.taskId !== id);
+  serverRunning.value = serverRunning.value.filter((session) => session.taskId !== id);
+  serverWeekSessions.value = serverWeekSessions.value.filter((session) => session.taskId !== id);
+  serverTodaySessions.value = serverTodaySessions.value.filter((session) => session.taskId !== id);
   await onSaved();
 }
 </script>
@@ -256,6 +401,9 @@ async function onTaskDeleted(id: string): Promise<void> {
     <AppSkeleton />
   </AppIsland>
   <template v-else>
+    <AppFormError v-if="offline.storageError" dismissible @dismiss="offline.dismissStorageError">
+      {{ t("offline.storageError") }}
+    </AppFormError>
     <LaunchIsland
       :tasks
       :projects
@@ -321,6 +469,7 @@ async function onTaskDeleted(id: string): Promise<void> {
     :task-picker="{ tasks, projects, todaySec: todaySecByTask }"
     :chosen-task-id="lastStartedTaskId"
     :range="dialog.range"
+    :known-sessions
     @close="dialog = null"
     @saved="onSaved"
   />
@@ -329,6 +478,7 @@ async function onTaskDeleted(id: string): Promise<void> {
     :time-zone
     :session="dialog.session"
     :task="sessionTask(dialog.session)"
+    :known-sessions
     link-to-task
     @close="dialog = null"
     @saved="onSaved"
@@ -348,6 +498,7 @@ async function onTaskDeleted(id: string): Promise<void> {
   />
   <TaskDialog
     v-if="dialog?.kind === 'task'"
+    :active-count="running.length"
     :task="dialog.task"
     :projects="activeProjects"
     @close="dialog = null"
@@ -358,6 +509,6 @@ async function onTaskDeleted(id: string): Promise<void> {
     v-if="dialog?.kind === 'deleteTask'"
     :task="dialog.task"
     @close="dialog = null"
-    @deleted="onTaskDeleted"
+    @deleted="onTaskDeleted(dialog.task.id)"
   />
 </template>

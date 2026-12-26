@@ -3,6 +3,7 @@ import { Archive, ChevronRight, Pencil } from "@lucide/vue";
 import type { Project } from "@stt/shared";
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
+import { isOnline } from "../connection.ts";
 import type { ProjectBranch } from "../task-picker.ts";
 import AppMenu, { type MenuItem } from "./ui/AppMenu.vue";
 import ProjectMarker from "./ui/ProjectMarker.vue";
@@ -50,6 +51,7 @@ function projectMenu(project: Project): MenuItem[] {
         :label="t('projects.actions', { name: branch.project.name })"
         :items="projectMenu(branch.project)"
         size="sm"
+        :disabled="!isOnline"
       />
     </div>
     <div v-if="expanded" :id="groupId" role="group" :aria-label="name">

@@ -1,9 +1,25 @@
+import type { Context } from "hono";
 import { validator } from "hono/validator";
 import type { z } from "zod";
 import { validationError, type FieldErrors } from "./errors.ts";
 
 export function jsonBody<Schema extends z.ZodType>(schema: Schema) {
   return validator("json", (value): z.output<Schema> => parseOrThrow(schema, value));
+}
+
+export async function optionalJsonBody<Schema extends z.ZodType>(
+  c: Context,
+  schema: Schema,
+): Promise<z.output<Schema> | undefined> {
+  const raw = await c.req.text();
+  if (raw.trim() === "") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw validationError({ [WHOLE_BODY_FIELD]: "Invalid JSON" });
+  }
+  return parseOrThrow(schema, parsed);
 }
 
 export function queryParams<Schema extends z.ZodType>(schema: Schema) {

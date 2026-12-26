@@ -12,6 +12,7 @@ const MS_PER_MINUTE = 60_000;
 
 type DueReminder = {
   sessionId: string;
+  runId: string | null;
   startedAt: Date;
   title: string;
   userId: string;
@@ -44,6 +45,7 @@ function dueReminders(db: Database, now: Date): Promise<DueReminder[]> {
   return db
     .select({
       sessionId: timeEntries.id,
+      runId: timeEntries.runId,
       startedAt: timeEntries.startedAt,
       title: tasks.title,
       userId: users.id,
@@ -104,7 +106,7 @@ function reminderMessage(reminder: DueReminder, now: Date): object {
   return {
     chat_id: reminder.telegramId,
     text: t(reminder.locale, "bot.reminder", { title: reminder.title, clock }),
-    reply_markup: reminderButtons(reminder.locale, reminder.sessionId),
+    reply_markup: reminderButtons(reminder.locale, reminder.sessionId, reminder.runId),
   };
 }
 

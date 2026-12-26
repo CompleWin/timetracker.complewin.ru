@@ -1,8 +1,8 @@
-import { elapsedSec, type Session } from "@stt/shared";
-import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { elapsedSec, MAX_RUNNING_TIMERS, type Session } from "@stt/shared";
+import { and, count, eq, inArray, isNull, not, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { tasks, timeEntries } from "../db/schema.ts";
-import { notFound } from "../http/errors.ts";
+import { tasks, timeEntries, timerRuns, users } from "../db/schema.ts";
+import { alreadyRunning, notFound, tooManyRunning } from "../http/errors.ts";
 
 export type TimeEntryRow = typeof timeEntries.$inferSelect;
 
@@ -16,6 +16,22 @@ export const IDLE_TIMER: TaskTimer = { totalSec: 0, runningSessionId: null, last
 
 export const liveEntries = isNull(timeEntries.deletedAt);
 
+export async function ensureCanStart(
+  db: Database,
+  userId: string,
+  taskId: string,
+  replaced?: SQL,
+): Promise<void> {
+  const [running] = await db
+    .select({ count: count(), taskSessionId: entryIdWhere(eq(timeEntries.taskId, taskId)) })
+    .from(timeEntries)
+    .where(
+      and(eq(timeEntries.userId, userId), isNull(timeEntries.endedAt), replaced && not(replaced)),
+    );
+  if (running?.taskSessionId) throw alreadyRunning(running.taskSessionId);
+  if ((running?.count ?? 0) >= MAX_RUNNING_TIMERS) throw tooManyRunning();
+}
+
 export function toSession(row: TimeEntryRow, now: Date): Session {
   return {
     id: row.id,
@@ -24,6 +40,7 @@ export function toSession(row: TimeEntryRow, now: Date): Session {
     endedAt: row.endedAt?.toISOString() ?? null,
     durationSec: elapsedSec(row.startedAt.toISOString(), (row.endedAt ?? now).getTime()),
     note: row.note,
+    runId: row.runId,
   };
 }
 
@@ -45,12 +62,41 @@ export function stoppedAt(now: Date): SQL {
   return sql`max(${timeEntries.startedAt}, ${now.getTime()})`;
 }
 
-export function stopRunningEntries(db: Database, condition: SQL | undefined, now: Date) {
-  return db
-    .update(timeEntries)
-    .set({ endedAt: stoppedAt(now) })
-    .where(and(condition, isNull(timeEntries.endedAt)))
-    .returning();
+export async function stopRunningEntries(
+  db: Database,
+  condition: SQL | undefined,
+  now: Date,
+): Promise<TimeEntryRow[]> {
+  const running = and(condition, isNull(timeEntries.endedAt));
+  const [, , rows] = await db.batch([
+    db
+      .update(users)
+      .set({ timerRevision: sql`${users.timerRevision} + 1` })
+      .where(
+        inArray(
+          users.id,
+          db.select({ userId: timeEntries.userId }).from(timeEntries).where(running),
+        ),
+      ),
+    db
+      .update(timerRuns)
+      .set({ stoppedAt: sql`max(${timerRuns.startedAt}, ${now.getTime()})` })
+      .where(
+        and(
+          inArray(
+            timerRuns.entryId,
+            db.select({ id: timeEntries.id }).from(timeEntries).where(running),
+          ),
+          isNull(timerRuns.stoppedAt),
+        ),
+      ),
+    db
+      .update(timeEntries)
+      .set({ endedAt: stoppedAt(now) })
+      .where(running)
+      .returning(),
+  ]);
+  return rows;
 }
 
 export function stopTaskEntries(db: Database, userId: string, taskId: string, now: Date) {

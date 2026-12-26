@@ -1,9 +1,9 @@
 import type { ArchivedFilter, Project, ProjectColor, UpdateProjectBody } from "@stt/shared";
-import { and, eq, isNotNull, isNull, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { archivedAtAfter } from "../db/archive.ts";
 import type { Database } from "../db/client.ts";
 import { sortByName } from "../db/order.ts";
-import { projects } from "../db/schema.ts";
+import { projects, users } from "../db/schema.ts";
 import { nameTaken, notFound } from "../http/errors.ts";
 import { enqueueProjectTasks, enqueueTasks } from "../sync/outbox.ts";
 import { projectTotals, stopProjectEntries } from "../timers/time-entries.ts";
@@ -81,7 +81,7 @@ export async function updateProject(
   const archivedAt = archivedAtAfter(current.archivedAt, changes.archived, now);
   if (archivedAt === null) await ensureNameFree(db, userId, name, id);
   const stopped = changes.archived === true ? await stopProjectEntries(db, userId, id, now) : [];
-  const [row] = await db
+  const updateStatement = db
     .update(projects)
     .set({
       name,
@@ -91,6 +91,18 @@ export async function updateProject(
     })
     .where(eq(projects.id, id))
     .returning();
+  const [row] =
+    changes.archived === true
+      ? (
+          await db.batch([
+            db
+              .update(users)
+              .set({ timerRevision: sql`${users.timerRevision} + 1` })
+              .where(eq(users.id, userId)),
+            updateStatement,
+          ])
+        )[1]
+      : await updateStatement;
   if (row === undefined) throw new Error(`Project ${id} was not updated`);
   await enqueueTasks(
     db,

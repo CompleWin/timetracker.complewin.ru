@@ -11,6 +11,7 @@ import {
 import { computed, useTemplateRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
+import { isOnline } from "../connection.ts";
 import { currentLocale } from "../i18n.ts";
 import AppIconButton from "./ui/AppIconButton.vue";
 import AppPulseDot from "./ui/AppPulseDot.vue";
@@ -68,8 +69,8 @@ function openContext(event: MouseEvent): void {
       ref="trigger"
       type="button"
       :aria-label="chooseLabel"
-      :aria-haspopup="selectionOnly ? undefined : 'menu'"
-      :aria-keyshortcuts="selectionOnly ? undefined : 'Shift+F10'"
+      :aria-haspopup="selectionOnly || !isOnline ? undefined : 'menu'"
+      :aria-keyshortcuts="selectionOnly || !isOnline ? undefined : 'Shift+F10'"
       class="flex min-h-[42px] min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
       @click="emit('choose')"
       @keydown="emit('taskKeydown', $event)"
@@ -93,7 +94,13 @@ function openContext(event: MouseEvent): void {
         {{ today }}
       </span>
     </button>
-    <AppIconButton v-if="!selectionOnly" :label="pinLabel" size="sm" @click="emit('pin')">
+    <AppIconButton
+      v-if="!selectionOnly"
+      :label="pinLabel"
+      size="sm"
+      :disabled="!isOnline"
+      @click="emit('pin')"
+    >
       <Star
         :size="17"
         aria-hidden="true"
