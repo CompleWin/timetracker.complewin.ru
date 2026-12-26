@@ -8,6 +8,7 @@ import AppFooter from "./components/AppFooter.vue";
 import AppHeader from "./components/AppHeader.vue";
 import UnsentChangesDialog from "./components/UnsentChangesDialog.vue";
 import AppBanner from "./components/ui/AppBanner.vue";
+import AppFormError from "./components/ui/AppFormError.vue";
 import { isOnline } from "./connection.ts";
 import { useOfflineStore } from "./stores/offline.ts";
 import { useSessionStore } from "./stores/session.ts";
@@ -95,6 +96,14 @@ const mainClasses = computed(() => {
     {{ banner.text }}
   </AppBanner>
   <main :class="mainClasses">
+    <div
+      v-if="offline.storageError && session.isGuest"
+      :class="onGuestLanding ? 'mx-auto w-full max-w-(--content-max) px-4 pt-3 md:px-8' : undefined"
+    >
+      <AppFormError dismissible @dismiss="offline.dismissStorageError">
+        {{ t("offline.storageError") }}
+      </AppFormError>
+    </div>
     <RouterView v-if="route.meta.public || !session.isGuest" :key="session.user?.id" />
   </main>
   <AppFooter />

@@ -597,6 +597,63 @@ describe("заголовок Idempotency-Key", () => {
     ).toMatchObject({ status: 200 });
   });
 
+  it("11. повтор с тем же Idempotency-Key через POST /sessions после успешного /start возвращает исходный запуск без дубликата", async () => {
+    const { session, task } = await loginWithTask();
+    const key = "start-then-stop-retry-key";
+
+    const started = await requestStartBody(
+      session,
+      task.id,
+      { startedAt: clockIso("10:00") },
+      withKey(key, AT_10_20),
+    );
+    expect(started.status).toBe(201);
+    const running = started.body.session as SessionWithRun;
+
+    const retriedAsCreate = await requestAddSession(
+      session,
+      task.id,
+      interval("10:00", "10:20"),
+      withKey(key, AT_10_40),
+    );
+
+    expect(retriedAsCreate).toMatchObject({
+      status: 201,
+      body: {
+        session: {
+          id: running.id,
+          startedAt: clockIso("10:00"),
+          endedAt: null,
+          runId: running.runId,
+        },
+      },
+    });
+    expect(retriedAsCreate.body.mergedSessionIds).toBeUndefined();
+    expect(await getTaskSessions(session, task.id, AT_10_40)).toMatchObject({
+      status: 200,
+      body: { sessions: [{ id: running.id, endedAt: null }] },
+    });
+  });
+
+  it("11. POST /sessions, объединившийся с идущим таймером, возвращает непустой mergedSessionIds", async () => {
+    const { session, task } = await loginWithTask();
+    const running = await startRun(session, task.id, AT_10_00);
+
+    const created = await requestAddSession(session, task.id, interval("09:00", "09:59"), AT_10_20);
+
+    expect(created).toMatchObject({
+      status: 201,
+      body: {
+        session: {
+          startedAt: clockIso("09:00"),
+          endedAt: null,
+          runId: running.runId,
+        },
+        mergedSessionIds: [running.id],
+      },
+    });
+  });
+
   it.each([
     ["пустая строка", ""],
     ["129 символов", "k".repeat(MAX_KEY_LENGTH + 1)],

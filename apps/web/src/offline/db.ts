@@ -8,6 +8,42 @@ const SNAPSHOT_STORE = "snapshots";
 const QUEUE_STORE = "queue";
 const QUEUE_USER_INDEX = "byUser";
 const CURRENT_USER_KEY = "currentUser";
+const OFFLINE_HIDDEN_KEY = "stt-offline-hidden";
+
+let offlineHiddenFallback = false;
+
+function markLastUserHidden(): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(OFFLINE_HIDDEN_KEY, "1");
+      offlineHiddenFallback = false;
+      return;
+    }
+  } catch {
+    // Fall back to an in-memory guard when localStorage is unavailable.
+  }
+  offlineHiddenFallback = true;
+}
+
+function clearLastUserHidden(): void {
+  offlineHiddenFallback = false;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(OFFLINE_HIDDEN_KEY);
+  } catch {
+    return;
+  }
+}
+
+function isLastUserHidden(): boolean {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return offlineHiddenFallback || localStorage.getItem(OFFLINE_HIDDEN_KEY) === "1";
+    }
+  } catch {
+    // Fall back to the in-memory guard.
+  }
+  return offlineHiddenFallback;
+}
 
 type MetaRow = {
   key: string;
@@ -112,6 +148,7 @@ async function runWrite(
 }
 
 export async function readLastUserId(): Promise<string | null> {
+  if (isLastUserHidden()) return null;
   try {
     const row = await runRead<MetaRow | undefined>(META_STORE, (store) =>
       store.get(CURRENT_USER_KEY),
@@ -123,12 +160,22 @@ export async function readLastUserId(): Promise<string | null> {
 }
 
 export async function writeLastUserId(userId: string | null): Promise<void> {
-  await runWrite([META_STORE], (tx) => {
-    tx.objectStore(META_STORE).put({ key: CURRENT_USER_KEY, userId } satisfies MetaRow);
-  });
+  if (userId === null) markLastUserHidden();
+  try {
+    await runWrite([META_STORE], (tx) => {
+      tx.objectStore(META_STORE).put({ key: CURRENT_USER_KEY, userId } satisfies MetaRow);
+    });
+    if (userId !== null) clearLastUserHidden();
+  } catch (error) {
+    // Keep offline restore blocked if we could not replace a previous user's pointer.
+    markLastUserHidden();
+    throw error;
+  }
 }
 
 export async function forgetLastUser(userId: string): Promise<void> {
+  // Block offline restore immediately so a failed IndexedDB write cannot expose the old profile.
+  markLastUserHidden();
   await runWrite([META_STORE], (tx) => {
     const meta = tx.objectStore(META_STORE);
     const current = meta.get(CURRENT_USER_KEY);
@@ -158,6 +205,23 @@ export async function writeSnapshot(snapshot: UserSnapshot): Promise<void> {
       if (current.result?.lastConfirmation === plain.lastConfirmation) store.put(plain);
     };
   });
+}
+
+export async function confirmSnapshot(
+  userId: string,
+  confirmation: Confirmation,
+): Promise<UserSnapshot | null> {
+  let updated: UserSnapshot | null = null;
+  await runWrite([SNAPSHOT_STORE], (tx) => {
+    const snapshots = tx.objectStore(SNAPSHOT_STORE);
+    const read = snapshots.get(userId);
+    read.onsuccess = () => {
+      if (!read.result) return;
+      updated = applyConfirmation(read.result, confirmation);
+      snapshots.put(clonePlain(updated));
+    };
+  });
+  return updated;
 }
 
 export async function listUserQueue(userId: string): Promise<QueueRecord[]> {

@@ -139,7 +139,7 @@ watch(
 useAutoRefresh(load);
 
 function hydrateFromSnapshot(): void {
-  const detail = offline.snapshot?.taskDetails[props.id];
+  const detail = offline.taskDetailFor(props.id);
   if (detail !== undefined) {
     serverData.value = {
       task: detail.task,

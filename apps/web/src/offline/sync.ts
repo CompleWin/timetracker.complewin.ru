@@ -96,6 +96,14 @@ export async function runQueueSync(
   return run();
 }
 
+type FoldedRef = { id: string; idempotencyKey: string };
+
+type DeliveryPlan = {
+  record: QueueRecord;
+  foldedCreate?: CreateQueueRecord;
+  foldedRefs: FoldedRef[];
+};
+
 async function syncUserQueue(
   userId: string,
   onProgress: () => Promise<void>,
@@ -107,7 +115,7 @@ async function syncUserQueue(
   let nextRetry = Infinity;
 
   while (isOwner()) {
-    const record = await changeQueue<QueueRecord | undefined>(userId, (records) => {
+    const plan = await changeQueue<DeliveryPlan | undefined>(userId, (records) => {
       // An earlier change may affect overlap checks or merge a note's target session.
       const blockedTasks = new Set<string>();
       const next = pendingRecords(records).find((item) => {
@@ -126,13 +134,22 @@ async function syncUserQueue(
         }
         return !blockedTasks.has(item.taskId);
       });
-      if (next === undefined || next.attempted) return { result: next };
+      if (next === undefined) return { result: undefined };
+      const folded =
+        next.kind === "start" && next.attempted ? foldStartForDelivery(next, records) : undefined;
+      const result: DeliveryPlan = {
+        record: next,
+        foldedCreate: folded?.create,
+        foldedRefs: folded?.refs ?? [],
+      };
+      if (next.attempted) return { result };
       // Remember whether an earlier attempt may already have succeeded.
-      return { result: next, put: [{ ...next, attempted: true }] };
+      return { result, put: [{ ...next, attempted: true }] };
     });
-    if (record === undefined || !isOwner()) break;
+    if (plan === undefined || !isOwner()) break;
+    const { record } = plan;
     const target = targetOf(record);
-    const step = await deliverRecord(record);
+    const step = await deliverRecord(plan);
     if (step.kind === "unauthorized") {
       return {
         changed,
@@ -161,7 +178,7 @@ async function syncUserQueue(
       continue;
     }
     if (step.kind === "failed") {
-      await rejectRecord(record, step.failure);
+      await rejectRecord(record, step.failure, plan.foldedCreate);
     }
     changed = true;
     await onProgress();
@@ -183,9 +200,31 @@ type DeliveryStep =
   | { kind: "temporary"; retryAfterMs?: number; rateLimited?: boolean }
   | { kind: "failed"; failure: QueueFailure };
 
-async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
+async function deliverRecord(plan: DeliveryPlan): Promise<DeliveryStep> {
+  const { record, foldedCreate, foldedRefs } = plan;
   const options = { idempotencyKey: record.idempotencyKey, userId: record.userId };
   try {
+    if (foldedCreate !== undefined) {
+      // Reuse the original start key: a fresh server creates the finished interval directly,
+      // while a server that committed the first start replays its running session (endedAt: null, no merges).
+      const change = await api.createSession(
+        foldedCreate.taskId,
+        {
+          startedAt: foldedCreate.startedAt,
+          endedAt: foldedCreate.endedAt,
+          note: foldedCreate.note,
+        },
+        options,
+      );
+      const isReplayedStart =
+        change.session.endedAt === null && (change.mergedSessionIds?.length ?? 0) === 0;
+      if (isReplayedStart) {
+        await confirmRecord(record, change);
+      } else {
+        await confirmRecord(foldedCreate, change, foldedRefs);
+      }
+      return { kind: "done" };
+    }
     let change: SessionChange;
     switch (record.kind) {
       case "start":
@@ -225,12 +264,22 @@ async function deliverRecord(record: QueueRecord): Promise<DeliveryStep> {
   }
 }
 
-async function confirmRecord(record: QueueRecord, change: SessionChange): Promise<void> {
+async function confirmRecord(
+  record: QueueRecord,
+  change: SessionChange,
+  foldedRefs: readonly FoldedRef[] = [],
+): Promise<void> {
   const { session, mergedSessionIds = [] } = change;
   const localId =
     record.kind === "start" || record.kind === "create" ? record.localSessionId : undefined;
   const aliases = new Set(mergedSessionIds);
   if (localId) aliases.add(localId);
+  if ((record.kind === "stop" || record.kind === "edit") && record.sessionId !== session.id) {
+    // A stop/edit succeeded against a session already merged on another device;
+    // rebind dependent queued edits from the old ID to the surviving session ID.
+    aliases.add(record.sessionId);
+  }
+  const foldedById = new Map(foldedRefs.map((ref) => [ref.id, ref.idempotencyKey]));
   await changeQueue(record.userId, (records) => {
     if (
       !records.some(
@@ -238,9 +287,15 @@ async function confirmRecord(record: QueueRecord, change: SessionChange): Promis
       )
     )
       return { result: undefined };
+    const remove = [record.id];
     const put: QueueRecord[] = [];
     for (const item of records) {
-      if (item.id === record.id || (item.kind !== "stop" && item.kind !== "edit")) continue;
+      if (item.id === record.id) continue;
+      if (foldedById.get(item.id) === item.idempotencyKey) {
+        remove.push(item.id);
+        continue;
+      }
+      if (item.kind !== "stop" && item.kind !== "edit") continue;
       if (
         record.kind === "stop" &&
         item.kind === "edit" &&
@@ -311,12 +366,39 @@ async function confirmRecord(record: QueueRecord, change: SessionChange): Promis
     }
     return {
       result: undefined,
-      remove: [record.id],
+      remove,
       put,
       links: [...aliases].map((id) => ({ id, session })),
       confirmation: { record, change },
     };
   });
+}
+
+function foldStartForDelivery(
+  record: StartQueueRecord,
+  records: readonly QueueRecord[],
+): { create: CreateQueueRecord; refs: FoldedRef[] } | undefined {
+  let local: StartQueueRecord | CreateQueueRecord = record;
+  const refs: FoldedRef[] = [];
+  for (const item of pendingRecords(records)) {
+    if (item.id === record.id || item.createdAt < record.createdAt) continue;
+    const isTarget =
+      (item.kind === "edit" || item.kind === "stop") && item.sessionId === record.localSessionId;
+    if (!isTarget) {
+      if (item.taskId === record.taskId && changesTaskTimeline(item)) break;
+      continue;
+    }
+    local =
+      item.kind === "edit"
+        ? applyLocalEdit(local, item.changes, item.fieldEditedAt)
+        : applyLocalEdit(local, { endedAt: endedAfterStart(local.startedAt, item.stoppedAt) }, {});
+    refs.push({ id: item.id, idempotencyKey: item.idempotencyKey });
+  }
+  if (local.kind !== "create") return undefined;
+  return {
+    create: { ...local, idempotencyKey: record.idempotencyKey },
+    refs,
+  };
 }
 
 function foldLocalChanges(record: StartQueueRecord | CreateQueueRecord, records: QueueRecord[]) {
@@ -341,7 +423,11 @@ function foldLocalChanges(record: StartQueueRecord | CreateQueueRecord, records:
   return { local, remove };
 }
 
-async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise<void> {
+async function rejectRecord(
+  record: QueueRecord,
+  failure: QueueFailure,
+  delivered: StartQueueRecord | CreateQueueRecord | undefined = undefined,
+): Promise<void> {
   await changeQueue(record.userId, (records) => {
     if (
       !records.some(
@@ -359,7 +445,7 @@ async function rejectRecord(record: QueueRecord, failure: QueueFailure): Promise
         remove.length > 0 &&
         failure.code !== "task_archived" &&
         failure.code !== "not_found" &&
-        intervalChanged(record, local)
+        intervalChanged(delivered ?? record, local)
       ) {
         const retry: QueueRecord = {
           ...local,

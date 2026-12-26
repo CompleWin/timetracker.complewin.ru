@@ -141,17 +141,28 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
         return;
       }
       try {
-        const { session: updated } = await api.updateSession(
+        const change = await api.updateSession(
           session.id,
           { note: text, fieldEditedAt: { note: sentEditedAt } },
           { idempotencyKey },
         );
+        const { session: updated } = change;
         if (isCurrentDraft()) {
           savedText = updated.note;
           offline.confirmLiveNote(session.id, updated.note);
           note.value = updated.note;
           saved.value = updated.note === text;
         }
+        await offline.confirmDirectChange({
+          record: {
+            kind: "edit",
+            sessionId: session.id,
+            taskTitle: session.task.title,
+            projectId: session.task.projectId,
+            idempotencyKey,
+          },
+          change,
+        });
       } catch (error) {
         if (api.isRetryableError(error)) await saveOffline(api.retryAt(error));
       }

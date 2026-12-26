@@ -531,6 +531,44 @@ test.describe("Разрешение конфликтов с двух устро�
     await expect(sessionBlock(page, anki.title, "09:00–идёт")).toBeVisible();
     await expect(sessionBlock(page, anki.title, "08:00–08:30")).toHaveCount(0);
   });
+
+  test("20. заметка после офлайн-остановки сохраняется в объединённой на другом устройстве сессии", async ({
+    page,
+    context,
+    secondDevice,
+  }) => {
+    await loginBothDevices(page, secondDevice);
+    const anki = await createTask(page, { title: "Anki" });
+    await startTimerAt(page, anki.id, "10:00");
+    await page.goto("/");
+    const stop = stopTimerButton(runningNow(page), anki.title);
+    await expect(stop).toBeVisible();
+    await expect(sessionBlock(page, anki.title, "10:00–идёт")).toBeVisible();
+
+    await context.setOffline(true);
+    await stop.click();
+    await expect(runningNow(page)).toHaveCount(0);
+
+    const stoppedBlock = page.getByRole("button", { name: /^Изменить сессию Anki, 10:00–/ });
+    await stoppedBlock.click();
+    const form = dialog(page, "Сессия");
+    await field(form, "Заметка").fill("Заметка после слияния");
+    await button(form, "Сохранить").click();
+    await expect(form).toBeHidden();
+    await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+
+    await addLocalSession(secondDevice, ZONE, anki.id, { start: "09:00", end: "09:59" });
+
+    await context.setOffline(false);
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(secondDevice, anki.id)).toMatchObject([
+      {
+        startedAt: utcIso("09:00"),
+        endedAt: expect.any(String),
+        note: "Заметка после слияния",
+      },
+    ]);
+  });
 });
 
 test.describe("Повторное открытие под service worker", () => {

@@ -1,12 +1,21 @@
 import {
   elapsedSec,
+  shiftDay,
   type MessageKey,
   type Project,
   type Session,
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
-import type { EditQueueRecord, QueueFailure, QueueRecord, StopQueueRecord } from "./types.ts";
+import type {
+  CreateQueueRecord,
+  EditQueueRecord,
+  QueueFailure,
+  QueueRecord,
+  StartQueueRecord,
+  StopQueueRecord,
+  UserSnapshot,
+} from "./types.ts";
 
 export type UnsentItemView = {
   id: string;
@@ -35,6 +44,7 @@ export function failedRecords(records: readonly QueueRecord[]): QueueRecord[] {
 
 function projectEdit(
   record: EditQueueRecord,
+  sessionId: string,
   existing: Session | undefined,
   nowMs: number,
 ): Session {
@@ -43,7 +53,7 @@ function projectEdit(
     ? null
     : (record.changes.endedAt ?? (existing ? existing.endedAt : record.baseEndedAt));
   return {
-    id: record.sessionId,
+    id: sessionId,
     taskId: record.taskId,
     startedAt,
     endedAt,
@@ -51,6 +61,29 @@ function projectEdit(
     note: record.changes.note ?? existing?.note ?? record.baseNote,
     runId: record.resume ? null : (existing?.runId ?? null),
   };
+}
+
+function findCommittedServerSession(
+  serverSessions: readonly Session[],
+  record: StartQueueRecord | CreateQueueRecord,
+): Session | undefined {
+  if (!record.attempted) return undefined;
+  const startMs = Date.parse(record.startedAt);
+  if (record.kind === "start") {
+    return serverSessions.find((session) => {
+      if (session.taskId !== record.taskId) return false;
+      if (session.endedAt === null) return true;
+      return Date.parse(session.startedAt) <= startMs && Date.parse(session.endedAt) >= startMs;
+    });
+  }
+  const endMs = Date.parse(record.endedAt);
+  return serverSessions.find((session) => {
+    if (session.taskId !== record.taskId) return false;
+    const sessionStartMs = Date.parse(session.startedAt);
+    const sessionEndMs =
+      session.endedAt === null ? Number.POSITIVE_INFINITY : Date.parse(session.endedAt);
+    return sessionStartMs <= startMs && sessionEndMs >= endMs;
+  });
 }
 
 function matchesRun(stop: StopQueueRecord, session: Session): boolean {
@@ -66,8 +99,14 @@ export function projectActiveSessions(
   const map = new Map<string, SessionWithTask>(
     serverActive.map((session) => [session.id, { ...session }]),
   );
+  const localAliases = new Map<string, string>();
   for (const record of pendingRecords(records)) {
     if (record.kind === "start") {
+      const matched = findCommittedServerSession(serverActive, record);
+      if (matched !== undefined) {
+        localAliases.set(record.localSessionId, matched.id);
+        continue;
+      }
       if (hasRunningForTask(map, record.taskId)) continue;
       map.set(record.localSessionId, {
         id: record.localSessionId,
@@ -80,16 +119,18 @@ export function projectActiveSessions(
         task: taskSummary(record, tasksById),
       });
     } else if (record.kind === "stop") {
-      const current = map.get(record.sessionId);
-      if (current && matchesRun(record, current)) map.delete(record.sessionId);
+      const sessionId = localAliases.get(record.sessionId) ?? record.sessionId;
+      const current = map.get(sessionId);
+      if (current && matchesRun(record, current)) map.delete(sessionId);
     } else if (record.kind === "edit") {
       for (const id of record.replaceSessionIds ?? []) map.delete(id);
-      const existing = map.get(record.sessionId);
+      const sessionId = localAliases.get(record.sessionId) ?? record.sessionId;
+      const existing = map.get(sessionId);
       if (!existing && !record.resume) continue;
-      const edited = projectEdit(record, existing, nowMs);
-      if (edited.endedAt !== null) map.delete(record.sessionId);
+      const edited = projectEdit(record, sessionId, existing, nowMs);
+      if (edited.endedAt !== null) map.delete(sessionId);
       else
-        map.set(record.sessionId, {
+        map.set(sessionId, {
           ...edited,
           task: existing?.task ?? taskSummary(record, tasksById),
         });
@@ -110,9 +151,15 @@ export function projectPeriodSessions(
   const map = new Map<string, SessionWithTask>(
     serverSessions.map((session) => [session.id, { ...session }]),
   );
+  const localAliases = new Map<string, string>();
   for (const record of pendingRecords(records)) {
     if (taskId !== undefined && record.taskId !== taskId) continue;
     if (record.kind === "start") {
+      const matched = findCommittedServerSession(serverSessions, record);
+      if (matched !== undefined) {
+        localAliases.set(record.localSessionId, matched.id);
+        continue;
+      }
       map.set(record.localSessionId, {
         id: record.localSessionId,
         taskId: record.taskId,
@@ -124,6 +171,11 @@ export function projectPeriodSessions(
         task: taskSummary(record, tasksById),
       });
     } else if (record.kind === "create") {
+      const matched = findCommittedServerSession(serverSessions, record);
+      if (matched !== undefined) {
+        localAliases.set(record.localSessionId, matched.id);
+        continue;
+      }
       map.set(record.localSessionId, {
         id: record.localSessionId,
         taskId: record.taskId,
@@ -135,19 +187,21 @@ export function projectPeriodSessions(
         task: taskSummary(record, tasksById),
       });
     } else if (record.kind === "stop") {
-      const existing = map.get(record.sessionId);
+      const sessionId = localAliases.get(record.sessionId) ?? record.sessionId;
+      const existing = map.get(sessionId);
       if (existing === undefined || !matchesRun(record, existing)) continue;
       const endedAt = maxIso(existing.startedAt, record.stoppedAt);
-      map.set(record.sessionId, {
+      map.set(sessionId, {
         ...existing,
         endedAt,
         durationSec: elapsedSec(existing.startedAt, Date.parse(endedAt)),
       });
     } else if (record.kind === "edit") {
       for (const id of record.replaceSessionIds ?? []) map.delete(id);
-      const existing = map.get(record.sessionId);
-      const edited = projectEdit(record, existing, nowMs);
-      map.set(record.sessionId, {
+      const sessionId = localAliases.get(record.sessionId) ?? record.sessionId;
+      const existing = map.get(sessionId);
+      const edited = projectEdit(record, sessionId, existing, nowMs);
+      map.set(sessionId, {
         ...edited,
         task: existing?.task ?? taskSummary(record, tasksById),
       });
@@ -167,9 +221,15 @@ export function projectTaskSessions(
   const map = new Map<string, Session>(
     serverSessions.map((session) => [session.id, { ...session }]),
   );
+  const localAliases = new Map<string, string>();
   for (const record of pendingRecords(records)) {
     if (record.taskId !== taskId) continue;
     if (record.kind === "start") {
+      const matched = findCommittedServerSession(serverSessions, record);
+      if (matched !== undefined) {
+        localAliases.set(record.localSessionId, matched.id);
+        continue;
+      }
       map.set(record.localSessionId, {
         id: record.localSessionId,
         taskId: record.taskId,
@@ -180,6 +240,11 @@ export function projectTaskSessions(
         runId: null,
       });
     } else if (record.kind === "create") {
+      const matched = findCommittedServerSession(serverSessions, record);
+      if (matched !== undefined) {
+        localAliases.set(record.localSessionId, matched.id);
+        continue;
+      }
       map.set(record.localSessionId, {
         id: record.localSessionId,
         taskId: record.taskId,
@@ -190,20 +255,94 @@ export function projectTaskSessions(
         runId: null,
       });
     } else if (record.kind === "stop") {
-      const existing = map.get(record.sessionId);
+      const sessionId = localAliases.get(record.sessionId) ?? record.sessionId;
+      const existing = map.get(sessionId);
       if (existing === undefined || !matchesRun(record, existing)) continue;
       const endedAt = maxIso(existing.startedAt, record.stoppedAt);
-      map.set(record.sessionId, {
+      map.set(sessionId, {
         ...existing,
         endedAt,
         durationSec: elapsedSec(existing.startedAt, Date.parse(endedAt)),
       });
     } else if (record.kind === "edit") {
       for (const id of record.replaceSessionIds ?? []) map.delete(id);
-      map.set(record.sessionId, projectEdit(record, map.get(record.sessionId), nowMs));
+      const sessionId = localAliases.get(record.sessionId) ?? record.sessionId;
+      map.set(sessionId, projectEdit(record, sessionId, map.get(sessionId), nowMs));
     }
   }
   return [...map.values()].sort(compareSessionsDesc);
+}
+
+export function collectKnownSessions(
+  snapshot: UserSnapshot | null,
+  weekSessions: readonly SessionWithTask[],
+  todaySessions: readonly SessionWithTask[],
+  activeSessions: readonly SessionWithTask[],
+  records: readonly QueueRecord[],
+  tasksById: Map<string, Task>,
+  nowMs: number,
+): SessionWithTask[] {
+  const sources: { updatedAt: number; sessions: readonly SessionWithTask[] }[] = [];
+  const lastDay = snapshot?.lastDay ?? null;
+  const dayUpdatedAt = lastDay?.updatedAt ?? snapshot?.updatedAt ?? 0;
+  const overviewUpdatedAt = snapshot?.overviewUpdatedAt ?? snapshot?.updatedAt ?? 0;
+  const todayRange =
+    snapshot !== null && lastDay !== null
+      ? shiftDay(
+          new Date(dayUpdatedAt + snapshot.clockOffsetMs).toISOString(),
+          snapshot.user.timezone,
+          0,
+        )
+      : null;
+
+  if (snapshot !== null) {
+    for (const detail of Object.values(snapshot.taskDetails)) {
+      const summary = {
+        id: detail.task.id,
+        title: detail.task.title,
+        projectId: detail.task.projectId,
+      };
+      const detailMap = new Map<string, SessionWithTask>(
+        detail.periodSessions.map((row) => [row.id, row]),
+      );
+      for (const row of detail.sessions) detailMap.set(row.id, { ...row, task: summary });
+      const dayIsNewer = lastDay !== null && dayUpdatedAt > detail.updatedAt;
+      const overviewIsNewer = overviewUpdatedAt > detail.updatedAt;
+      const filtered = [...detailMap.values()].filter((row) => {
+        if (overviewIsNewer && row.endedAt === null) return false;
+        if (dayIsNewer && lastDay !== null) {
+          const inWeek = row.startedAt >= lastDay.from && row.startedAt < lastDay.to;
+          const inToday =
+            todayRange !== null &&
+            row.startedAt >= todayRange.from &&
+            row.startedAt < todayRange.to;
+          if (inWeek || inToday) return false;
+        }
+        return true;
+      });
+      sources.push({ updatedAt: detail.updatedAt, sessions: filtered });
+    }
+  }
+
+  sources.push(
+    { updatedAt: dayUpdatedAt, sessions: weekSessions },
+    { updatedAt: dayUpdatedAt, sessions: todaySessions },
+    { updatedAt: overviewUpdatedAt, sessions: activeSessions },
+  );
+  sources.sort((left, right) => left.updatedAt - right.updatedAt);
+
+  const merged = new Map<string, SessionWithTask>();
+  for (const source of sources) {
+    for (const session of source.sessions) merged.set(session.id, session);
+  }
+  return projectPeriodSessions(
+    [...merged.values()],
+    records,
+    tasksById,
+    -Infinity,
+    Infinity,
+    nowMs,
+  );
 }
 
 export function projectTask(

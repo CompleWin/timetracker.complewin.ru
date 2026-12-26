@@ -6,7 +6,14 @@ import {
   type Resolution,
 } from "../offline/resolution.ts";
 import { applyLocalEdit, endedAfterStart } from "../offline/local-edit.ts";
-import { refreshHomeFromTask } from "../offline/confirmation.ts";
+import {
+  applyConfirmation,
+  reconcileTaskDetail,
+  refreshHomeFromTask,
+  refreshTaskDetailsFromDay,
+  refreshTaskDetailsFromOverview,
+  type Confirmation,
+} from "../offline/confirmation.ts";
 import {
   MAX_RUNNING_TIMERS,
   type DayRange,
@@ -20,10 +27,11 @@ import {
   type User,
 } from "@stt/shared";
 import { defineStore } from "pinia";
-import { computed, ref, shallowRef } from "vue";
+import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import { isOnline, markOnline, onReconnect } from "../connection.ts";
 import {
   changeQueue,
+  confirmSnapshot,
   forgetLastUser,
   deleteUserData,
   listUserQueue,
@@ -34,6 +42,7 @@ import {
   writeSnapshot,
 } from "../offline/db.ts";
 import {
+  collectKnownSessions,
   failedRecords,
   pendingRecords,
   toUnsentView,
@@ -89,6 +98,17 @@ export const useOfflineStore = defineStore("offline", () => {
   let lastCreatedAt = 0;
   const noteFlushers = new Map<string, NoteFlusher>();
   let listenersAttached = false;
+  let stopReconnectListener: (() => void) | undefined;
+  let stopQueueListener: (() => void) | undefined;
+
+  onScopeDispose(() => {
+    clearRetryTimer();
+    stopReconnectListener?.();
+    stopQueueListener?.();
+    stopReconnectListener = undefined;
+    stopQueueListener = undefined;
+    listenersAttached = false;
+  });
 
   const pending = computed(() => pendingRecords(records.value));
   const failed = computed(() => failedRecords(records.value));
@@ -151,8 +171,8 @@ export const useOfflineStore = defineStore("offline", () => {
   function ensureListeners(): void {
     if (listenersAttached) return;
     listenersAttached = true;
-    onReconnect(() => void resumeQueue());
-    listenQueueChanges((changedUserId, source) => {
+    stopReconnectListener = onReconnect(() => void resumeQueue());
+    stopQueueListener = listenQueueChanges((changedUserId, source) => {
       if (source === "account") {
         if (ownerUserId.value !== null) void checkOwner();
         return;
@@ -230,7 +250,11 @@ export const useOfflineStore = defineStore("offline", () => {
       liveNotes.value = {};
       unsentOpen.value = false;
     }
-    await writeLastUserId(user.id).catch(() => undefined);
+    try {
+      await writeLastUserId(user.id);
+    } catch {
+      if (ownerUserId.value === user.id) reportStorageError();
+    }
     if (ownerUserId.value !== user.id) return;
     broadcastQueueChange(user.id, "account");
     if (switching) {
@@ -266,22 +290,32 @@ export const useOfflineStore = defineStore("offline", () => {
     const userId = ownerUserId.value;
     resetOwner(false);
     if (userId !== null) {
-      await forgetLastUser(userId).catch(() => undefined);
+      let failed = false;
+      try {
+        await forgetLastUser(userId);
+      } catch {
+        failed = true;
+      }
       broadcastQueueChange(userId, "account");
+      if (failed) reportStorageError();
     }
   }
 
   async function clearOnDeleteAccount(userId: string): Promise<void> {
     await hideOnLogout();
-    await deleteUserData(userId).catch(() => undefined);
+    try {
+      await deleteUserData(userId);
+    } catch {
+      reportStorageError();
+    }
   }
 
   function pauseForUnauthorized(userId = ownerUserId.value): void {
     resetOwner(true);
     if (userId !== null) {
       void forgetLastUser(userId)
-        .then(() => broadcastQueueChange(userId, "account"))
-        .catch(() => undefined);
+        .catch(() => reportStorageError())
+        .finally(() => broadcastQueueChange(userId, "account"));
     }
   }
 
@@ -329,6 +363,7 @@ export const useOfflineStore = defineStore("offline", () => {
       projects,
       tasks,
       activeSessions,
+      taskDetails: refreshTaskDetailsFromOverview(base, projects, tasks, activeSessions, updatedAt),
       overviewUpdatedAt: updatedAt,
       updatedAt,
     };
@@ -364,10 +399,55 @@ export const useOfflineStore = defineStore("offline", () => {
       user,
       clockOffsetMs: getClockOffsetMs(),
       lastDay,
+      taskDetails: refreshTaskDetailsFromDay(base, lastDay),
       updatedAt,
     };
     snapshot.value = next;
     void writeSnapshot(next).catch(() => undefined);
+  }
+
+  async function confirmDirectChange(confirmation: Confirmation): Promise<void> {
+    const userId = ownerUserId.value;
+    if (userId === null) return;
+    await serializedWrite(async () => {
+      if (ownerUserId.value !== userId) return;
+      try {
+        const updated = await confirmSnapshot(userId, confirmation);
+        if (ownerUserId.value !== userId) return;
+        if (updated !== null) {
+          snapshot.value = updated;
+        } else if (snapshot.value !== null) {
+          snapshot.value = applyConfirmation(snapshot.value, confirmation);
+        }
+        broadcastQueueChange(userId, "server");
+      } catch {
+        if (ownerUserId.value === userId && snapshot.value !== null) {
+          snapshot.value = applyConfirmation(snapshot.value, confirmation);
+        }
+      }
+    });
+  }
+
+  function taskDetailFor(taskId: string): TaskDetailSnapshot | undefined {
+    return reconcileTaskDetail(snapshot.value, taskId);
+  }
+
+  function knownSessions(
+    weekSessions: readonly SessionWithTask[],
+    todaySessions: readonly SessionWithTask[],
+    activeSessions: readonly SessionWithTask[],
+    tasksMap: Map<string, Task>,
+    nowMs: number,
+  ): SessionWithTask[] {
+    return collectKnownSessions(
+      snapshot.value,
+      weekSessions,
+      todaySessions,
+      activeSessions,
+      records.value,
+      tasksMap,
+      nowMs,
+    );
   }
 
   function saveTaskDetail(
@@ -520,13 +600,23 @@ export const useOfflineStore = defineStore("offline", () => {
                 { endedAt: endedAfterStart(local.startedAt, stoppedAt) },
                 {},
               );
+              const createdAt = hasLaterTaskTimelineChange(all, local)
+                ? nextTimestamp(all.at(-1)?.createdAt)
+                : finished.createdAt;
               const terminal =
                 local.failure?.code === "task_archived" || local.failure?.code === "not_found";
               put.push(
                 terminal
-                  ? { ...finished, status: "failed", attempted: false, failure: local.failure }
+                  ? {
+                      ...finished,
+                      createdAt,
+                      status: "failed",
+                      attempted: false,
+                      failure: local.failure,
+                    }
                   : {
                       ...finished,
+                      createdAt,
                       status: "pending",
                       attempted: false,
                       retryAt: undefined,
@@ -536,9 +626,15 @@ export const useOfflineStore = defineStore("offline", () => {
               continue;
             }
             if (local && !local.attempted) {
-              put.push(
-                applyLocalEdit(local, { endedAt: endedAfterStart(local.startedAt, stoppedAt) }, {}),
+              const finished = applyLocalEdit(
+                local,
+                { endedAt: endedAfterStart(local.startedAt, stoppedAt) },
+                {},
               );
+              const createdAt = hasLaterTaskTimelineChange(all, local)
+                ? nextTimestamp(all.at(-1)?.createdAt)
+                : finished.createdAt;
+              put.push({ ...finished, createdAt });
               continue;
             }
             const stop: StopQueueRecord = {
@@ -600,7 +696,7 @@ export const useOfflineStore = defineStore("offline", () => {
         idempotencyKey,
         attempted: retryAt !== undefined,
         retryAt,
-        createdAt: nextTimestamp(),
+        createdAt: nextTimestamp(records.value.at(-1)?.createdAt),
         status: "pending",
       };
       await putQueueRecord(record);
@@ -630,9 +726,13 @@ export const useOfflineStore = defineStore("offline", () => {
           );
           const link = links.get(session.id);
           if (isLocalId(session.id) && !link && !local) throw new StorageWriteError();
+          const timeChanged = changes.startedAt !== undefined || changes.endedAt !== undefined;
           if (local && local.status === "failed") {
             const updated = applyLocalEdit(local, changes, fieldEditedAt);
-            const timeChanged = changes.startedAt !== undefined || changes.endedAt !== undefined;
+            const createdAt =
+              timeChanged && hasLaterTaskTimelineChange(all, local)
+                ? nextTimestamp(all.at(-1)?.createdAt)
+                : updated.createdAt;
             const terminal =
               local.failure?.code === "task_archived" || local.failure?.code === "not_found";
             return {
@@ -641,17 +741,29 @@ export const useOfflineStore = defineStore("offline", () => {
                 timeChanged && !terminal
                   ? {
                       ...updated,
+                      createdAt,
                       status: "pending",
                       attempted: false,
                       retryAt: undefined,
                       failure: undefined,
                     }
-                  : { ...updated, status: "failed", attempted: false, failure: local.failure },
+                  : {
+                      ...updated,
+                      createdAt,
+                      status: "failed",
+                      attempted: false,
+                      failure: local.failure,
+                    },
               ],
             };
           }
           if (local && !local.attempted) {
-            return { result: undefined, put: [applyLocalEdit(local, changes, fieldEditedAt)] };
+            const updated = applyLocalEdit(local, changes, fieldEditedAt);
+            const createdAt =
+              timeChanged && hasLaterTaskTimelineChange(all, local)
+                ? nextTimestamp(all.at(-1)?.createdAt)
+                : updated.createdAt;
+            return { result: undefined, put: [{ ...updated, createdAt }] };
           }
           const sessionId = link?.id ?? session.id;
           // An intervening interval change may prevent a merge with a neighbouring session.
@@ -859,6 +971,9 @@ export const useOfflineStore = defineStore("offline", () => {
     saveHomeOverview,
     saveHomeDay,
     saveTaskDetail,
+    confirmDirectChange,
+    taskDetailFor,
+    knownSessions,
     setLiveNote,
     hasPendingSessionChange,
     registerNoteFlusher,
@@ -888,6 +1003,19 @@ function emptySnapshot(user: User): UserSnapshot {
     taskDetails: {},
     updatedAt: Date.now(),
   };
+}
+
+function hasLaterTaskTimelineChange(
+  all: readonly QueueRecord[],
+  local: StartQueueRecord | CreateQueueRecord,
+): boolean {
+  return all.some(
+    (item) =>
+      item.id !== local.id &&
+      item.taskId === local.taskId &&
+      item.createdAt > local.createdAt &&
+      changesTaskTimeline(item),
+  );
 }
 
 function backoffMs(attempt: number): number {

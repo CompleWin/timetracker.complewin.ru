@@ -307,7 +307,16 @@ async function submit({ endedAt, ...edited }: EditedSession): Promise<void> {
     return;
   }
   try {
-    await api.createSession(task.id, payload, { idempotencyKey });
+    const change = await api.createSession(task.id, payload, { idempotencyKey });
+    await offline.confirmDirectChange({
+      record: {
+        kind: "create",
+        taskTitle: task.title,
+        projectId: task.projectId,
+        idempotencyKey,
+      },
+      change,
+    });
   } catch (error) {
     await offline.enqueueCreate(task, payload, idempotencyKey, api.retryAt(error));
   }
@@ -330,8 +339,22 @@ async function saveChanges(session: Session, edited: EditedSession): Promise<voi
     return;
   }
   try {
-    await api.updateSession(session.id, { ...changes, fieldEditedAt }, { idempotencyKey });
+    const change = await api.updateSession(
+      session.id,
+      { ...changes, fieldEditedAt },
+      { idempotencyKey },
+    );
     if (changes.note !== undefined) offline.setLiveNote(session.id, null);
+    await offline.confirmDirectChange({
+      record: {
+        kind: "edit",
+        sessionId: session.id,
+        taskTitle: task.title,
+        projectId: task.projectId,
+        idempotencyKey,
+      },
+      change,
+    });
   } catch (error) {
     await offline.enqueueEdit(
       session,

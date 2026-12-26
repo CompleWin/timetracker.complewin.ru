@@ -1,4 +1,10 @@
-import { elapsedSec, type Session, type SessionWithTask, type Task } from "@stt/shared";
+import {
+  elapsedSec,
+  type Session,
+  type SessionChange,
+  type SessionWithTask,
+  type Task,
+} from "@stt/shared";
 import * as api from "./api.ts";
 import { isOnline } from "./connection.ts";
 import { isLocalId, StorageWriteError, type QueueRecord } from "./offline/types.ts";
@@ -32,15 +38,26 @@ export async function startTaskTimer(task: Task, activeCount: number): Promise<v
       return;
     }
     const idempotencyKey = crypto.randomUUID();
+    let change: SessionChange;
     try {
-      await api.startTimer(task.id, undefined, { idempotencyKey });
+      change = await api.startTimer(task.id, undefined, { idempotencyKey });
     } catch (error) {
       await offline.enqueueStart(task, startedAt, activeCount, {
         idempotencyKey,
         retryAt: api.retryAt(error),
         attempted: !(error instanceof api.HttpError && error.status === 429),
       });
+      return;
     }
+    await offline.confirmDirectChange({
+      record: {
+        kind: "start",
+        taskTitle: task.title,
+        projectId: task.projectId,
+        idempotencyKey,
+      },
+      change,
+    });
   });
 }
 
@@ -65,14 +82,31 @@ export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
       ...direct.map(async (session) => {
         await offline.flushNoteFor(session.id);
         const idempotencyKey = crypto.randomUUID();
+        let change: SessionChange | undefined;
         try {
-          await changeTimer(() =>
-            api.stopSession(session.id, undefined, { idempotencyKey, runId: session.runId }),
-          );
+          await changeTimer(async () => {
+            change = await api.stopSession(session.id, undefined, {
+              idempotencyKey,
+              runId: session.runId,
+            });
+          });
         } catch (error) {
           await offline.enqueueStopAll([session], stoppedAt, {
             idempotencyKey,
             retryAt: api.retryAt(error),
+          });
+          return;
+        }
+        if (change !== undefined) {
+          await offline.confirmDirectChange({
+            record: {
+              kind: "stop",
+              sessionId: session.id,
+              taskTitle: session.task.title,
+              projectId: session.task.projectId,
+              idempotencyKey,
+            },
+            change,
           });
         }
       }),

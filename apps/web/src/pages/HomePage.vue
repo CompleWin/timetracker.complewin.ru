@@ -134,14 +134,13 @@ const projectsById = computed(
   () => new Map(projects.value.map((project) => [project.id, project])),
 );
 const activeProjects = computed(() => projects.value.filter((project) => !project.archived));
-// Manual input can target any date, including pending sessions outside the displayed week.
+// Manual input can target any date, including cached task journals and pending sessions outside the displayed week.
 const knownSessions = computed(() =>
-  projectPeriodSessions(
-    [...serverWeekSessions.value, ...serverTodaySessions.value, ...serverRunning.value],
-    offline.records,
+  offline.knownSessions(
+    serverWeekSessions.value,
+    serverTodaySessions.value,
+    serverRunning.value,
     tasksById.value,
-    -Infinity,
-    Infinity,
     now.value,
   ),
 );

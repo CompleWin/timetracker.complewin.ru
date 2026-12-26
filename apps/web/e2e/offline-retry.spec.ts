@@ -8,7 +8,7 @@ import {
   localTime,
   loginInZone,
 } from "./helpers/afternoon.ts";
-import { activeTimers, createTask, listTasks, startTimer } from "./helpers/api.ts";
+import { activeTimers, addSession, createTask, listTasks, startTimer } from "./helpers/api.ts";
 import {
   addManualSessionOnHome,
   deferred,
@@ -151,6 +151,44 @@ test("4. изменение конца первой сессии после сд
   ]);
 });
 
+test("4. продление новой офлайн-сессии после сдвига соседней сохраняет обе сессии и 149 минут", async ({
+  page,
+  context,
+}) => {
+  const task = await createTask(page, { title: "Anki" });
+  const second = await addLocalSession(page, ZONE, task.id, { start: "10:00", end: "11:00" });
+  await page.goto("/");
+  await expect(sessionBlock(page, task.title, "10:00–11:00")).toBeVisible();
+  await context.setOffline(true);
+
+  await addManualSessionOnHome(page, ZONE, {
+    taskTitle: task.title,
+    start: "08:00",
+    end: "09:00",
+  });
+  await expect(sessionBlock(page, task.title, "08:00–09:00")).toBeVisible();
+
+  await sessionBlock(page, task.title, "10:00–11:00").click();
+  const secondForm = dialog(page, "Сессия");
+  await field(secondForm, "Начало").fill(localInput(ZONE, "10:30"));
+  await button(secondForm, "Сохранить").click();
+  await expect(secondForm).toBeHidden();
+
+  await sessionBlock(page, task.title, "08:00–09:00").click();
+  const firstForm = dialog(page, "Сессия");
+  await field(firstForm, "Конец").fill(localInput(ZONE, "09:59"));
+  await button(firstForm, "Сохранить").click();
+  await expect(firstForm).toBeHidden();
+
+  await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
+  await context.setOffline(false);
+  await expectNoQueueBanner(page);
+  expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([
+    { id: second.id, durationSec: 1800 },
+    { durationSec: 7140 },
+  ]);
+});
+
 test("5. редактор таймера открывает заметку из диалога сессии до отправки", async ({
   page,
   context,
@@ -199,6 +237,24 @@ for (const action of ["запуск", "остановка"] as const) {
     ).toBeVisible();
   });
 }
+
+test("21. запуск на главной виден на ранее открытой странице задачи без сети", async ({
+  page,
+  context,
+}) => {
+  const task = await createTask(page, { title: "Anki" });
+  await openTaskPage(page, task);
+  await expect(startTimerButton(page, task.title)).toBeVisible();
+
+  await page.getByRole("link", { name: "Трекер", exact: true }).click();
+  await expectPickerTasksLoaded(page, task.title);
+  await startFromPicker(page, task.title);
+  await expect(stopTimerButton(runningNow(page), task.title)).toBeVisible();
+
+  await context.setOffline(true);
+  await runningNow(page).getByRole("link", { name: task.title, exact: true }).click();
+  await expect(stopTimerButton(page, task.title)).toBeVisible();
+});
 
 for (const location of ["главная", "страница задачи"] as const) {
   const home = location === "главная";
@@ -862,5 +918,78 @@ test.describe("Повторная отправка и сверка офлайн-
     expect(await getTaskSessionsWithDuration(page, localTask.id)).toMatchObject([
       { endedAt: expect.any(String) },
     ]);
+  });
+
+  test("19. остановка локального таймера после 503 на старте отправляет завершённый интервал без повторного /start", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Anki" });
+    await page.goto("/");
+    await expectPickerTasksLoaded(page, task.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+    const startPath = `/api/tasks/${task.id}/start`;
+    const createPath = `/api/tasks/${task.id}/sessions`;
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && [startPath, createPath].includes(path)) {
+        requests.push(path);
+      }
+    });
+    const retry = await failFirst(context, [startPath, createPath], "POST", 503, 4);
+
+    await startFromPicker(page, task.title);
+    await expectQueueBanner(page, STATUS_RETRY);
+    const stop = stopTimerButton(runningNow(page), task.title);
+    await expect(stop).toBeVisible();
+
+    await stop.click();
+    await expect(runningNow(page)).toHaveCount(0);
+    await expectNoQueueBanner(page);
+    await retry.expectOneRetry();
+
+    expect(requests).toEqual([startPath, createPath]);
+    expect(await activeTimers(page)).toEqual([]);
+    expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([
+      { endedAt: expect.any(String) },
+    ]);
+  });
+
+  test("13. главная отклоняет пересечение с загруженной на странице задачи сессией старше недели", async ({
+    page,
+    context,
+  }) => {
+    const task = await createTask(page, { title: "Чтение" });
+    const oldStart = localIso(ZONE, "09:00", 14);
+    const oldEnd = localIso(ZONE, "10:00", 14);
+    const existing = await addSession(page, task.id, {
+      startedAt: new Date(oldStart).toISOString(),
+      endedAt: new Date(oldEnd).toISOString(),
+    });
+
+    await openTaskPage(page, task);
+    const oldDate = localDateRu(ZONE, oldStart);
+    await expect(button(page, `Изменить сессию ${oldDate} 09:00–10:00`)).toBeVisible();
+
+    await page.getByRole("link", { name: "Трекер", exact: true }).click();
+    await expectPickerTasksLoaded(page, task.title);
+    await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+    await context.setOffline(true);
+    await button(page, "Добавить вручную").click();
+    const form = dialog(page, "Новая сессия");
+    await selectTaskInSessionDialog(form, task.title);
+    const date = oldStart.slice(0, 10);
+    await field(form, "Начало").fill(`${date}T09:15`);
+    await field(form, "Конец").fill(`${date}T09:45`);
+    await button(form, "Сохранить").click();
+
+    await expect(textOf(form, "Пересекается с другой сессией этой задачи")).toBeVisible();
+    await button(form, "Закрыть").click();
+    await context.setOffline(false);
+    await expectNoQueueBanner(page);
+    expect(await getTaskSessionsWithDuration(page, task.id)).toMatchObject([{ id: existing.id }]);
   });
 });

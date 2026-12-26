@@ -1,13 +1,191 @@
 import {
   shiftDay,
+  type Project,
   type Session,
   type SessionChange,
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
-import type { QueueRecord, TaskDetailSnapshot, UserSnapshot } from "./types.ts";
+import type { HomeDaySnapshot, QueueRecord, TaskDetailSnapshot, UserSnapshot } from "./types.ts";
 
-export type Confirmation = { record: QueueRecord; change: SessionChange };
+export type ConfirmedRecord = {
+  kind: QueueRecord["kind"];
+  taskTitle: string;
+  projectId: string | null;
+  idempotencyKey: string;
+  sessionId?: string;
+};
+
+export type Confirmation = { record: ConfirmedRecord; change: SessionChange };
+
+function stripTask(session: SessionWithTask): Session {
+  return {
+    id: session.id,
+    taskId: session.taskId,
+    startedAt: session.startedAt,
+    endedAt: session.endedAt,
+    durationSec: session.durationSec,
+    note: session.note,
+    runId: session.runId,
+  };
+}
+
+function byStartAsc(a: Session, b: Session): number {
+  const diff = Date.parse(a.startedAt) - Date.parse(b.startedAt);
+  return diff !== 0 ? diff : a.id.localeCompare(b.id);
+}
+
+function byStartDesc(a: Session, b: Session): number {
+  return byStartAsc(b, a);
+}
+
+export function refreshTaskDetailsFromOverview(
+  snapshot: UserSnapshot,
+  projects: readonly Project[],
+  tasks: readonly Task[],
+  activeSessions: readonly SessionWithTask[],
+  updatedAt: number,
+): Record<string, TaskDetailSnapshot> {
+  const entries = Object.entries(snapshot.taskDetails);
+  if (entries.length === 0) return snapshot.taskDetails;
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const projectsById = new Map(projects.map((project) => [project.id, project]));
+  const activeByTask = new Map(activeSessions.map((session) => [session.taskId, session]));
+  const next: Record<string, TaskDetailSnapshot> = {};
+
+  for (const [taskId, detail] of entries) {
+    if (updatedAt < detail.updatedAt) {
+      next[taskId] = detail;
+      continue;
+    }
+    const freshTask = tasksById.get(taskId);
+    const running = activeByTask.get(taskId);
+    const nextTask =
+      freshTask ??
+      (running === undefined && detail.task.runningSessionId !== null
+        ? { ...detail.task, runningSessionId: null }
+        : detail.task);
+    const nextProject =
+      freshTask !== undefined
+        ? freshTask.projectId === null
+          ? null
+          : (projectsById.get(freshTask.projectId) ?? detail.project)
+        : detail.project;
+
+    const keptSessions = detail.sessions.filter(
+      (row) => row.endedAt !== null && row.id !== running?.id,
+    );
+    const keptPeriod = detail.periodSessions.filter(
+      (row) => row.endedAt !== null && row.id !== running?.id,
+    );
+    if (running !== undefined) {
+      keptSessions.push(stripTask(running));
+      keptPeriod.push(running);
+    }
+    next[taskId] = {
+      ...detail,
+      task: nextTask,
+      project: nextProject,
+      sessions: keptSessions.sort(byStartDesc),
+      periodSessions: keptPeriod.sort(byStartAsc),
+    };
+  }
+  return next;
+}
+
+export function refreshTaskDetailsFromDay(
+  snapshot: UserSnapshot,
+  lastDay: HomeDaySnapshot,
+): Record<string, TaskDetailSnapshot> {
+  const entries = Object.entries(snapshot.taskDetails);
+  if (entries.length === 0) return snapshot.taskDetails;
+  const dayUpdatedAt = lastDay.updatedAt ?? snapshot.updatedAt;
+  const today = shiftDay(
+    new Date(dayUpdatedAt + snapshot.clockOffsetMs).toISOString(),
+    snapshot.user.timezone,
+    0,
+  );
+  const overviewNewer =
+    snapshot.overviewUpdatedAt !== undefined && snapshot.overviewUpdatedAt > dayUpdatedAt;
+  const activeIds = new Set(snapshot.activeSessions.map((row) => row.id));
+  const byTask = new Map<string, Map<string, SessionWithTask>>();
+  for (const row of [...lastDay.weekSessions, ...lastDay.todaySessions]) {
+    if (overviewNewer && row.endedAt === null && !activeIds.has(row.id)) continue;
+    let map = byTask.get(row.taskId);
+    if (map === undefined) {
+      map = new Map();
+      byTask.set(row.taskId, map);
+    }
+    map.set(row.id, row);
+  }
+  const inCoveredRange = (startedAt: string) =>
+    (startedAt >= lastDay.from && startedAt < lastDay.to) ||
+    (startedAt >= today.from && startedAt < today.to);
+
+  const next: Record<string, TaskDetailSnapshot> = {};
+  for (const [taskId, detail] of entries) {
+    if (dayUpdatedAt < detail.updatedAt) {
+      next[taskId] = detail;
+      continue;
+    }
+    const fresh = byTask.get(taskId) ?? new Map<string, SessionWithTask>();
+    const sessions = [
+      ...detail.sessions.filter((row) => !fresh.has(row.id) && !inCoveredRange(row.startedAt)),
+      ...[...fresh.values()].map(stripTask),
+    ].sort(byStartDesc);
+    const periodSessions = [
+      ...detail.periodSessions.filter(
+        (row) => !fresh.has(row.id) && !inCoveredRange(row.startedAt),
+      ),
+      ...fresh.values(),
+    ].sort(byStartAsc);
+    const running = sessions.find((row) => row.endedAt === null);
+    const stoppedCurrent =
+      detail.task.runningSessionId !== null &&
+      fresh.get(detail.task.runningSessionId)?.endedAt !== null &&
+      running === undefined;
+    next[taskId] = {
+      ...detail,
+      task: stoppedCurrent ? { ...detail.task, runningSessionId: null } : detail.task,
+      sessions,
+      periodSessions,
+    };
+  }
+  return next;
+}
+
+export function reconcileTaskDetail(
+  snapshot: UserSnapshot | null,
+  taskId: string,
+): TaskDetailSnapshot | undefined {
+  if (snapshot === null) return undefined;
+  const current = snapshot.taskDetails[taskId];
+  if (current === undefined) return undefined;
+  let reconciled = snapshot;
+  if (reconciled.lastDay !== null) {
+    const dayAt = reconciled.lastDay.updatedAt ?? reconciled.updatedAt;
+    if (dayAt > current.updatedAt) {
+      reconciled = {
+        ...reconciled,
+        taskDetails: refreshTaskDetailsFromDay(reconciled, reconciled.lastDay),
+      };
+    }
+  }
+  const overviewAt = reconciled.overviewUpdatedAt ?? reconciled.updatedAt;
+  if (overviewAt > current.updatedAt) {
+    reconciled = {
+      ...reconciled,
+      taskDetails: refreshTaskDetailsFromOverview(
+        reconciled,
+        reconciled.projects,
+        reconciled.tasks,
+        reconciled.activeSessions,
+        overviewAt,
+      ),
+    };
+  }
+  return reconciled.taskDetails[taskId];
+}
 
 export function refreshHomeFromTask(
   snapshot: UserSnapshot,
@@ -67,6 +245,13 @@ export function applyConfirmation(
     projectId: task ? task.projectId : record.projectId,
   };
   const replaced = new Set([session.id, ...mergedSessionIds]);
+  if (
+    (record.kind === "stop" || record.kind === "edit") &&
+    record.sessionId !== undefined &&
+    record.sessionId !== session.id
+  ) {
+    replaced.add(record.sessionId);
+  }
   const updates = splitSession ? [session, splitSession] : [session];
   const rows = updates.map((item) => ({ ...item, task: summary }));
   const byTime = (a: Session, b: Session) => Date.parse(a.startedAt) - Date.parse(b.startedAt);
