@@ -14,6 +14,7 @@ export type ConfirmedRecord = {
   projectId: string | null;
   idempotencyKey: string;
   sessionId?: string;
+  startedAt?: string;
 };
 
 export type Confirmation = { record: ConfirmedRecord; change: SessionChange };
@@ -248,7 +249,10 @@ export function applyConfirmation(
   if (
     (record.kind === "stop" || record.kind === "edit") &&
     record.sessionId !== undefined &&
-    record.sessionId !== session.id
+    record.sessionId !== session.id &&
+    (record.kind === "edit" ||
+      record.startedAt === undefined ||
+      Date.parse(session.startedAt) <= Date.parse(record.startedAt))
   ) {
     replaced.add(record.sessionId);
   }
@@ -284,14 +288,22 @@ export function applyConfirmation(
     snapshot.user.timezone,
     0,
   );
-  const known = new Map(
-    [
-      ...(detail?.sessions ?? []),
-      ...snapshot.activeSessions,
-      ...(day?.todaySessions ?? []),
-      ...(day?.weekSessions ?? []),
-    ].map((item) => [item.id, item]),
-  );
+  const dayAt = day?.updatedAt ?? snapshot.updatedAt;
+  const overviewAt = snapshot.overviewUpdatedAt ?? snapshot.updatedAt;
+  const sources: { updatedAt: number; sessions: readonly Session[] }[] = [];
+  if (detail) sources.push({ updatedAt: detail.updatedAt, sessions: detail.sessions });
+  if (day) {
+    sources.push(
+      { updatedAt: dayAt, sessions: day.weekSessions },
+      { updatedAt: dayAt, sessions: day.todaySessions },
+    );
+  }
+  sources.push({ updatedAt: overviewAt, sessions: snapshot.activeSessions });
+  sources.sort((left, right) => left.updatedAt - right.updatedAt);
+  const known = new Map<string, Session>();
+  for (const source of sources) {
+    for (const item of source.sessions) known.set(item.id, item);
+  }
   const updatedAt = Date.now();
   const next = {
     ...snapshot,

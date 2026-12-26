@@ -99,7 +99,7 @@ export async function updateSession(
   const saved = {
     ...(resuming && {
       endedAt: null,
-      endedAtEditedAt: null,
+      endedAtEditedAt: endedAtStamp,
       runId: crypto.randomUUID(),
       remindedAt: null,
     }),
@@ -130,7 +130,12 @@ export async function updateSession(
     statements.push(
       db
         .update(timerRuns)
-        .set({ endedAtEditedAt: endedAtStamp, note: "", noteEditedAt: null })
+        .set({
+          startedAt: row.startedAt,
+          endedAtEditedAt: endedAtStamp,
+          note: "",
+          noteEditedAt: null,
+        })
         .where(eq(timerRuns.entryId, id)),
       db.insert(timerRuns).values({
         id: row.runId,
@@ -156,7 +161,16 @@ export async function updateSession(
     );
   }
   if (nextEndedAt !== undefined) {
+    const endMs = nextEndedAt.getTime();
     statements.push(
+      db
+        .update(timerRuns)
+        .set({
+          startedAt: sql`min(${timerRuns.startedAt}, ${endMs})`,
+          stoppedAt: sql`min(coalesce(${timerRuns.stoppedAt}, ${endMs}), ${endMs})`,
+          endedAtEditedAt: endedAtStamp,
+        })
+        .where(eq(timerRuns.entryId, id)),
       db
         .update(timerRuns)
         .set({ stoppedAt: nextEndedAt, endedAtEditedAt: endedAtStamp })

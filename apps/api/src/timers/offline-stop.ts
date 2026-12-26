@@ -33,7 +33,12 @@ export async function stopSessionOffline(
   const last = index === runs.length - 1;
   if (target === undefined && (runId !== undefined || runs.length !== 0 || entry.endedAt !== null))
     return entry;
-  if (target?.manual || target?.endedAtEditedAt || entry.endedAtEditedAt !== null) return entry;
+  if (
+    target?.manual ||
+    target?.endedAtEditedAt ||
+    (target === undefined && entry.endedAtEditedAt !== null)
+  )
+    return entry;
 
   const end = new Date(
     Math.max(

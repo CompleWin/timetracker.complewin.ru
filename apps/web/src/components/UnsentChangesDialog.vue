@@ -37,7 +37,13 @@ watch(
     manual.value = false;
     busy.value = false;
     await nextTick();
-    header.value?.closest("dialog")?.scrollTo(0, 0);
+    const dialog = header.value?.closest("dialog");
+    dialog?.scrollTo(0, 0);
+    if (dialog && !dialog.contains(document.activeElement)) {
+      dialog
+        .querySelector<HTMLElement>("input:checked, button:not(:disabled)")
+        ?.focus({ preventScroll: true });
+    }
   },
 );
 </script>
@@ -54,7 +60,7 @@ watch(
         <button
           v-if="manual"
           type="button"
-          class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full pr-2 text-small font-semibold text-primary transition-colors duration-150 hover:bg-primary-soft disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[30px]"
+          class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full pr-2 pl-1 text-small font-semibold text-primary transition-colors duration-150 hover:bg-primary-soft disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[30px]"
           :disabled="busy"
           @click="manual = false"
         >

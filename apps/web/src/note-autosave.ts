@@ -35,7 +35,7 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
     clearTimeout(pendingSave);
     if (
       text === savedText &&
-      inFlightCount === 0 &&
+      (inFlightCount === 0 || offline.liveNotes[session.id]?.confirmed === true) &&
       offline.liveNotes[session.id]?.confirmed !== false
     ) {
       pendingSave = undefined;
@@ -164,7 +164,12 @@ export function useNoteAutosave(getSession: () => SessionWithTask): NoteAutosave
           change,
         });
       } catch (error) {
-        if (api.isRetryableError(error)) await saveOffline(api.retryAt(error));
+        if (api.isRetryableError(error)) {
+          await saveOffline(api.retryAt(error));
+        } else if (isCurrentDraft()) {
+          offline.setLiveNote(session.id, null);
+          saved.value = false;
+        }
       }
     } finally {
       inFlightCount -= 1;

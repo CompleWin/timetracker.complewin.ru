@@ -147,6 +147,8 @@ function hydrateFromSnapshot(): void {
       sessions: detail.sessions,
       periodSessions: detail.periodSessions,
     };
+  } else if (serverData.value?.task.id !== props.id) {
+    serverData.value = null;
   }
 }
 

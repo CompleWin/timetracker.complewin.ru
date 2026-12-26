@@ -121,8 +121,12 @@ export const updateSessionBody = z
     endedAt: isoDateTime.optional(),
     fieldEditedAt: sessionFieldEditedAtSchema.optional(),
     replaceSessionIds: z
-      .array(z.uuid())
-      .refine((ids) => new Set(ids).size === ids.length)
+      .array(z.string())
+      .refine(
+        (ids) =>
+          new Set(ids).size === ids.length && ids.every((id) => z.uuid().safeParse(id).success),
+        { message: "Expected unique session UUIDs" },
+      )
       .optional(),
     resume: z.boolean().optional(),
   })

@@ -114,6 +114,15 @@ describe("14. PATCH /api/sessions/:id с заменой конфликтующи
         ["replaceSessionIds"],
       );
     }
+    expectValidationError(
+      await requestEditSession(
+        session,
+        first.id,
+        { endedAt: clockIso("09:30"), replaceSessionIds: ["not-a-uuid"] },
+        EVENING,
+      ),
+      ["replaceSessionIds"],
+    );
     await expectStoredTimes(session, first, EVENING);
     await expectTaskSessionIds(session, task.id, [later, second, first], EVENING);
     await expectStoredTimes(stranger, foreign, EVENING);

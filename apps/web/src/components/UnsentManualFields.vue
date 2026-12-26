@@ -25,6 +25,7 @@ const journalDates = props.journal
       .map((value) => toDateTimeLocal(value, props.timeZone).split("T")[0])
   : [];
 const withDates =
+  (date !== undefined && todayDate !== undefined && date > todayDate) ||
   (endValue !== null && endValue.split("T")[0] !== date) ||
   (endValue === null && date !== todayDate) ||
   journalDates.some((other) => other !== date);
@@ -57,7 +58,7 @@ watch(draft, (next) => {
 </script>
 
 <template>
-  <div class="grid gap-3" :class="withDates ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-2'">
+  <div class="grid gap-3" :class="withDates ? 'grid-cols-1' : 'grid-cols-2'">
     <label v-for="field in fields" :key="field.key" class="min-w-0">
       <span class="mb-2 block text-caps text-fg-subtle uppercase">{{ t(field.label) }}</span>
       <span class="relative block">

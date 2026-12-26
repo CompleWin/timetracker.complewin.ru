@@ -118,6 +118,7 @@ async function syncUserQueue(
     const plan = await changeQueue<DeliveryPlan | undefined>(userId, (records) => {
       // An earlier change may affect overlap checks or merge a note's target session.
       const blockedTasks = new Set<string>();
+      const blockedNoteTasks = new Set<string>();
       const next = pendingRecords(records).find((item) => {
         const changesTime = changesTaskTimeline(item);
         if (item.retryAt !== undefined && item.retryAt > Date.now()) {
@@ -126,13 +127,20 @@ async function syncUserQueue(
         }
         if (blockedTargets.has(targetOf(item))) {
           if (changesTime) blockedTasks.add(item.taskId);
+          else blockedNoteTasks.add(item.taskId);
           return false;
         }
         if (item.kind !== "start" && item.kind !== "create" && isLocalId(item.sessionId)) {
           if (changesTime) blockedTasks.add(item.taskId);
+          else blockedNoteTasks.add(item.taskId);
           return false;
         }
-        return !blockedTasks.has(item.taskId);
+        if (blockedTasks.has(item.taskId)) return false;
+        if (changesTime && blockedNoteTasks.has(item.taskId)) {
+          blockedTasks.add(item.taskId);
+          return false;
+        }
+        return true;
       });
       if (next === undefined) return { result: undefined };
       const folded =
@@ -159,7 +167,9 @@ async function syncUserQueue(
       };
     }
     if (step.kind === "temporary") {
-      const retryAt = Date.now() + (step.retryAfterMs ?? retryDelayMs);
+      const persistedRetryAt =
+        step.retryAfterMs !== undefined ? Date.now() + step.retryAfterMs : undefined;
+      const effectiveRetryAt = persistedRetryAt ?? Date.now() + retryDelayMs;
       await changeQueue(userId, (records) => {
         const current = records.find(
           (item) => item.id === record.id && item.idempotencyKey === record.idempotencyKey,
@@ -168,12 +178,17 @@ async function syncUserQueue(
         if (current.kind === "start" && !record.attempted && step.rateLimited) {
           // A first 429 rules out a created timer. Fold edits made during the request too.
           const { local, remove } = foldLocalChanges(current, records);
-          return { result: undefined, put: [{ ...local, attempted: false, retryAt }], remove };
+          return {
+            result: undefined,
+            put: [{ ...local, attempted: false, retryAt: persistedRetryAt }],
+            remove,
+          };
         }
-        return { result: undefined, put: [{ ...current, retryAt }] };
+        if (persistedRetryAt === undefined) return { result: undefined };
+        return { result: undefined, put: [{ ...current, retryAt: persistedRetryAt }] };
       });
       blockedTargets.add(target);
-      nextRetry = Math.min(nextRetry, retryAt);
+      nextRetry = Math.min(nextRetry, effectiveRetryAt);
       if (!navigator.onLine) break;
       continue;
     }
@@ -269,12 +284,16 @@ async function confirmRecord(
   change: SessionChange,
   foldedRefs: readonly FoldedRef[] = [],
 ): Promise<void> {
-  const { session, mergedSessionIds = [] } = change;
+  const { session, mergedSessionIds = [], splitSession } = change;
   const localId =
     record.kind === "start" || record.kind === "create" ? record.localSessionId : undefined;
   const aliases = new Set(mergedSessionIds);
   if (localId) aliases.add(localId);
-  if ((record.kind === "stop" || record.kind === "edit") && record.sessionId !== session.id) {
+  if (
+    (record.kind === "stop" || record.kind === "edit") &&
+    record.sessionId !== session.id &&
+    (record.kind === "edit" || Date.parse(session.startedAt) <= Date.parse(record.startedAt))
+  ) {
     // A stop/edit succeeded against a session already merged on another device;
     // rebind dependent queued edits from the old ID to the surviving session ID.
     aliases.add(record.sessionId);
@@ -296,6 +315,28 @@ async function confirmRecord(
         continue;
       }
       if (item.kind !== "stop" && item.kind !== "edit") continue;
+      if (
+        splitSession !== undefined &&
+        record.kind === "stop" &&
+        item.sessionId === record.sessionId
+      ) {
+        if (
+          item.kind === "stop" &&
+          (item.runId === splitSession.runId ||
+            (item.runId !== null && item.runId !== record.runId))
+        ) {
+          put.push({ ...item, sessionId: splitSession.id });
+          continue;
+        }
+        if (
+          item.kind === "edit" &&
+          item.status === "pending" &&
+          item.createdAt > record.createdAt
+        ) {
+          put.push({ ...item, sessionId: splitSession.id });
+          continue;
+        }
+      }
       if (
         record.kind === "stop" &&
         item.kind === "edit" &&

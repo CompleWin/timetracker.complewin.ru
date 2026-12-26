@@ -3,7 +3,7 @@ import { elapsedSec, formatDuration, formatTime, type SessionOverlap } from "@st
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { currentLocale } from "../i18n.ts";
-import { serverNowMs } from "../server-clock.ts";
+import { useServerNow } from "../server-clock.ts";
 
 type Interval = SessionOverlap["attempted"];
 const props = defineProps<{
@@ -15,14 +15,18 @@ const props = defineProps<{
   timeZone: string | null;
 }>();
 const { t } = useI18n();
+const now = useServerNow();
 
 const scale = computed(() => {
   const { device, journal, intersection } = props;
-  const now = serverNowMs();
-  const bounds = (session: Interval) => ({
-    start: Date.parse(session.startedAt),
-    end: session.endedAt === null ? now : Date.parse(session.endedAt),
-  });
+  const nowMs = now.value;
+  const bounds = (session: Interval) => {
+    const start = Date.parse(session.startedAt);
+    return {
+      start,
+      end: session.endedAt === null ? Math.max(start, nowMs) : Date.parse(session.endedAt),
+    };
+  };
   const a = bounds(device);
   const b = bounds(journal);
   const original = bounds(props.original);
@@ -58,7 +62,21 @@ const scale = computed(() => {
       seam: !common && (a.end <= b.start ? time === b.start : a.start >= b.end && time === b.end),
     }));
   const deviceDuration = formatDuration(elapsedSec(device.startedAt, a.end), currentLocale());
-  return { deviceBar, logBar, zone, labelRight, labelWidth, marks, deviceDuration };
+  const outsideLeft = deviceBar.left;
+  const outsideRight = 100 - (deviceBar.left + deviceBar.width);
+  const externalLeft = outsideLeft > outsideRight;
+  const externalFitsOutside = Math.max(outsideLeft, outsideRight) >= 26;
+  return {
+    deviceBar,
+    logBar,
+    zone,
+    labelRight,
+    labelWidth,
+    marks,
+    deviceDuration,
+    externalLeft,
+    externalFitsOutside,
+  };
 });
 
 function placement(span: { left: number; width: number }) {
@@ -104,7 +122,10 @@ function placement(span: { left: number; width: number }) {
         >
           <div
             v-if="scale.zone && scale.deviceBar.width > 0"
-            class="absolute inset-y-0 flex items-center justify-center bg-danger/15 font-code text-[11px] font-bold whitespace-nowrap text-danger-ink"
+            class="absolute inset-y-0 flex items-center bg-danger/15 px-2 font-code text-[11px] font-bold whitespace-nowrap text-danger-ink"
+            :class="
+              scale.labelWidth < 32 && !scale.externalFitsOutside ? 'justify-end' : 'justify-center'
+            "
             :style="
               placement({
                 left: ((scale.zone.left - scale.deviceBar.left) / scale.deviceBar.width) * 100,
@@ -112,7 +133,12 @@ function placement(span: { left: number; width: number }) {
               })
             "
           >
-            <span v-if="scale.zone.width >= 19">{{ duration }}</span>
+            <span
+              v-if="
+                scale.zone.width >= (scale.labelWidth < 32 && !scale.externalFitsOutside ? 48 : 19)
+              "
+              >{{ duration }}</span
+            >
           </div>
           <span
             v-if="scale.labelWidth >= 32"
@@ -132,7 +158,9 @@ function placement(span: { left: number; width: number }) {
         <span
           v-if="scale.labelWidth < 32 && (scale.zone || scale.labelWidth < 20)"
           class="absolute inset-y-0 flex items-center px-2 text-[11px] font-semibold text-primary-ink md:text-meta"
-          :class="scale.deviceBar.left > 40 ? 'left-0' : 'right-0'"
+          :class="
+            scale.externalFitsOutside ? (scale.externalLeft ? 'left-0' : 'right-0') : 'left-0'
+          "
           >{{ t("unsent.onDevice") }}</span
         >
       </div>

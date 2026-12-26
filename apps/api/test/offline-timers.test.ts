@@ -10,6 +10,7 @@ import {
   interval,
   MAX_NOTE_LENGTH,
   requestAddSession,
+  requestEditSession,
 } from "./harness/manual-sessions.ts";
 import { MISSING_ID, requireStatus, type SessionOpts } from "./harness/rest.ts";
 import { UUID, loginAs } from "./harness/session.ts";
@@ -1043,6 +1044,159 @@ describe("запоздалые действия после продолжени�
     expect(await getActiveTimers(session, AT_10_40)).toMatchObject({
       status: 200,
       body: { sessions: [{ id: merged.id, runId: continued.runId, endedAt: null }] },
+    });
+  });
+
+  it("16. ручная правка конца у продолженной сессии защищает от разделения и инверсии после нового слияния", async () => {
+    const { session, task } = await loginWithTask();
+    const first = await startRun(session, task.id, AT_10_00);
+    await stopTimer(session, task.id, AT_10_25);
+    await startRun(session, task.id, { now: clockSecondsIso("10:25:30") });
+    await editSession(session, first.id, { endedAt: clockIso("10:18") }, AT_10_40);
+
+    await addSession(
+      session,
+      task.id,
+      { startedAt: clockSecondsIso("10:18:30"), endedAt: clockIso("10:22"), note: "" },
+      atClock("10:45"),
+    );
+
+    expect(
+      await requestStopBody(
+        session,
+        first.id,
+        { stoppedAt: clockIso("10:20"), runId: first.runId ?? undefined },
+        AT_11_00,
+      ),
+    ).toMatchObject({
+      status: 200,
+      body: {
+        session: {
+          id: first.id,
+          startedAt: AT_10_00.now,
+          endedAt: clockIso("10:22"),
+          durationSec: 1320,
+        },
+      },
+    });
+    expect(await getTaskSessions(session, task.id, {}, AT_11_00)).toMatchObject({
+      status: 200,
+      body: {
+        sessions: [
+          {
+            id: first.id,
+            startedAt: AT_10_00.now,
+            endedAt: clockIso("10:22"),
+            durationSec: 1320,
+          },
+        ],
+      },
+    });
+  });
+
+  it("14. возобновление с более ранним началом и слиянием не оставляет ложную точку разделения от старого запуска", async () => {
+    const { session, task } = await loginWithTask();
+    const first = await startRun(session, task.id, atClock("09:00"));
+    await stopTimer(session, task.id, { now: clockSecondsIso("09:59:30") });
+    const second = await startRun(session, task.id, atClock("10:05"));
+    await stopTimer(session, task.id, atClock("10:06"));
+
+    const resumed = await requestEditSession(
+      session,
+      second.id,
+      { startedAt: clockIso("10:00"), resume: true },
+      atClock("10:10"),
+    );
+    expect(resumed).toMatchObject({
+      status: 200,
+      body: {
+        session: { id: first.id, startedAt: clockIso("09:00"), endedAt: null },
+        mergedSessionIds: [second.id],
+      },
+    });
+
+    // 50s gap between 09:59:10 and resumed 10:00:00 must keep one merged session without splitting.
+    expect(
+      await requestStopBody(
+        session,
+        first.id,
+        { stoppedAt: clockSecondsIso("09:59:10"), runId: first.runId ?? undefined },
+        atClock("10:15"),
+      ),
+    ).toMatchObject({
+      status: 200,
+      body: { session: { id: first.id, startedAt: clockIso("09:00"), endedAt: null } },
+    });
+    expect(await getTaskSessions(session, task.id, {}, atClock("10:15"))).toMatchObject({
+      status: 200,
+      body: { sessions: [{ id: first.id, startedAt: clockIso("09:00"), endedAt: null }] },
+    });
+
+    // Stopping resumed run at 10:02 and then receiving an earlier stop of first run at 09:50 splits at 10:00..10:02.
+    await requestStopBody(
+      session,
+      first.id,
+      { stoppedAt: clockIso("10:02"), runId: resumed.body.session.runId ?? undefined },
+      atClock("10:16"),
+    );
+    const split = await requestStopBody(
+      session,
+      first.id,
+      { stoppedAt: clockIso("09:50"), runId: first.runId ?? undefined },
+      atClock("10:17"),
+    );
+    expect(split).toMatchObject({
+      status: 200,
+      body: {
+        session: { id: first.id, startedAt: clockIso("09:00"), endedAt: clockIso("09:50") },
+        splitSession: { startedAt: clockIso("10:00"), endedAt: clockIso("10:02") },
+      },
+    });
+  });
+
+  it("8. возобновление через resume сохраняет LWW для endedAt и допускает раннюю офлайн-остановку нового запуска", async () => {
+    const { session, task } = await loginWithTask();
+    const first = await startRun(session, task.id, atClock("09:00"));
+    await stopTimer(session, task.id, atClock("09:30"));
+    await editSession(session, first.id, { endedAt: clockIso("09:28") }, atClock("10:10"));
+
+    const resumed = await requestEditSession(
+      session,
+      first.id,
+      { resume: true, fieldEditedAt: { endedAt: clockIso("10:20") } },
+      atClock("10:20"),
+    );
+    expect(resumed).toMatchObject({
+      status: 200,
+      body: { session: { id: first.id, endedAt: null } },
+    });
+
+    // Stale offline PATCH edited at 10:05 loses LWW against resume at 10:20.
+    expect(
+      await requestEditSession(
+        session,
+        first.id,
+        { endedAt: clockIso("09:25"), fieldEditedAt: { endedAt: clockIso("10:05") } },
+        atClock("10:21"),
+      ),
+    ).toMatchObject({
+      status: 200,
+      body: { session: { id: first.id, endedAt: null } },
+    });
+
+    // New run can still be stopped at 10:25 and refined to an earlier offline stop at 10:22.
+    const newRunId = resumed.body.session.runId ?? undefined;
+    await stopTimer(session, task.id, AT_10_25);
+    expect(
+      await requestStopBody(
+        session,
+        first.id,
+        { stoppedAt: clockIso("10:22"), runId: newRunId },
+        AT_10_40,
+      ),
+    ).toMatchObject({
+      status: 200,
+      body: { session: { id: first.id, endedAt: clockIso("10:22") } },
     });
   });
 });

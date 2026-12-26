@@ -9,24 +9,37 @@ const QUEUE_STORE = "queue";
 const QUEUE_USER_INDEX = "byUser";
 const CURRENT_USER_KEY = "currentUser";
 const OFFLINE_HIDDEN_KEY = "stt-offline-hidden";
+const HIDDEN_ALL = "*";
 
-let offlineHiddenFallback = false;
+let offlineHiddenFallback: string | null = null;
 
-function markLastUserHidden(): void {
+function readHiddenScope(): string | null {
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(OFFLINE_HIDDEN_KEY, "1");
-      offlineHiddenFallback = false;
+      return localStorage.getItem(OFFLINE_HIDDEN_KEY) ?? offlineHiddenFallback;
+    }
+  } catch {
+    // Fall back to an in-memory guard when localStorage is unavailable.
+  }
+  return offlineHiddenFallback;
+}
+
+function markLastUserHidden(scope: string): void {
+  const next = readHiddenScope() === HIDDEN_ALL ? HIDDEN_ALL : scope;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(OFFLINE_HIDDEN_KEY, next);
+      offlineHiddenFallback = null;
       return;
     }
   } catch {
     // Fall back to an in-memory guard when localStorage is unavailable.
   }
-  offlineHiddenFallback = true;
+  offlineHiddenFallback = next;
 }
 
 function clearLastUserHidden(): void {
-  offlineHiddenFallback = false;
+  offlineHiddenFallback = null;
   try {
     if (typeof localStorage !== "undefined") localStorage.removeItem(OFFLINE_HIDDEN_KEY);
   } catch {
@@ -34,15 +47,9 @@ function clearLastUserHidden(): void {
   }
 }
 
-function isLastUserHidden(): boolean {
-  try {
-    if (typeof localStorage !== "undefined") {
-      return offlineHiddenFallback || localStorage.getItem(OFFLINE_HIDDEN_KEY) === "1";
-    }
-  } catch {
-    // Fall back to the in-memory guard.
-  }
-  return offlineHiddenFallback;
+function isLastUserHidden(userId: string): boolean {
+  const scope = readHiddenScope();
+  return scope === HIDDEN_ALL || scope === "1" || scope === userId;
 }
 
 type MetaRow = {
@@ -148,19 +155,20 @@ async function runWrite(
 }
 
 export async function readLastUserId(): Promise<string | null> {
-  if (isLastUserHidden()) return null;
   try {
     const row = await runRead<MetaRow | undefined>(META_STORE, (store) =>
       store.get(CURRENT_USER_KEY),
     );
-    return row?.userId ?? null;
+    const userId = row?.userId ?? null;
+    if (userId === null || isLastUserHidden(userId)) return null;
+    return userId;
   } catch {
     return null;
   }
 }
 
 export async function writeLastUserId(userId: string | null): Promise<void> {
-  if (userId === null) markLastUserHidden();
+  if (userId === null) markLastUserHidden(HIDDEN_ALL);
   try {
     await runWrite([META_STORE], (tx) => {
       tx.objectStore(META_STORE).put({ key: CURRENT_USER_KEY, userId } satisfies MetaRow);
@@ -168,14 +176,14 @@ export async function writeLastUserId(userId: string | null): Promise<void> {
     if (userId !== null) clearLastUserHidden();
   } catch (error) {
     // Keep offline restore blocked if we could not replace a previous user's pointer.
-    markLastUserHidden();
+    markLastUserHidden(HIDDEN_ALL);
     throw error;
   }
 }
 
 export async function forgetLastUser(userId: string): Promise<void> {
-  // Block offline restore immediately so a failed IndexedDB write cannot expose the old profile.
-  markLastUserHidden();
+  // Block offline restore for this user immediately so a failed IDB write cannot expose it.
+  markLastUserHidden(userId);
   await runWrite([META_STORE], (tx) => {
     const meta = tx.objectStore(META_STORE);
     const current = meta.get(CURRENT_USER_KEY);

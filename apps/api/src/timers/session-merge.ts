@@ -101,7 +101,7 @@ export async function resumeRecentSession(
     .limit(1);
   if (recent === undefined || recent.endedAt === null) return undefined;
   const seq = await ensureHistory(write, recent);
-  const changes = { endedAt: null, remindedAt: null, runId, endedAtEditedAt: null };
+  const changes = { endedAt: null, remindedAt: null, runId };
   statements.push(
     db.update(timeEntries).set(changes).where(eq(timeEntries.id, recent.id)),
     db.insert(timerRuns).values({ id: runId, userId, taskId, entryId: recent.id, startedAt, seq }),

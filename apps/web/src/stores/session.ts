@@ -48,11 +48,16 @@ export const useSessionStore = defineStore("session", () => {
       }
       unverified.value = false;
     } catch (error) {
-      if (!(error instanceof api.NetworkError)) return signedIn(null);
-      const restored = await offline.restoreOfflineUser();
-      if (restored !== null) {
-        user.value = restored;
-        applyLocale(restored.locale);
+      if (!api.isRetryableError(error)) {
+        unverified.value = false;
+        return signedIn(null);
+      }
+      if (user.value === null) {
+        const restored = await offline.restoreOfflineUser();
+        if (restored !== null) {
+          user.value = restored;
+          applyLocale(restored.locale);
+        }
       }
       unverified.value = true;
       loading = undefined;

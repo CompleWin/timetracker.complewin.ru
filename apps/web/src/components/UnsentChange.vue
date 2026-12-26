@@ -15,10 +15,14 @@ import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { isOnline } from "../connection.ts";
 import { currentLocale } from "../i18n.ts";
-import { hasKnownOverlap, type UnsentItemView } from "../offline/projection.ts";
+import {
+  collectKnownSessions,
+  hasKnownOverlap,
+  type UnsentItemView,
+} from "../offline/projection.ts";
 import { StorageWriteError } from "../offline/types.ts";
 import type { Resolution } from "../offline/resolution.ts";
-import { serverNowMs } from "../server-clock.ts";
+import { useServerNow } from "../server-clock.ts";
 import { endsAfterStart, type EditedSession } from "../session-form.ts";
 import { useOfflineStore } from "../stores/offline.ts";
 import UnsentChangeHeader from "./UnsentChangeHeader.vue";
@@ -35,6 +39,7 @@ const manual = defineModel<boolean>("manual", { required: true });
 const busy = defineModel<boolean>("busy", { required: true });
 const { t } = useI18n();
 const offline = useOfflineStore();
+const now = useServerNow();
 const group = useId();
 const form = useTemplateRef("form");
 const error = ref<MessageKey | null>(null);
@@ -148,21 +153,25 @@ const validation = computed(() => {
   const value = draft.value;
   if (!value) return "";
   if (!endsAfterStart(value)) return t("sessions.error.endNotAfterStart");
-  const now = serverNowMs();
+  const nowMs = now.value;
   if (
-    Date.parse(value.startedAt) > now ||
-    (value.endedAt !== null && Date.parse(value.endedAt) > now)
+    Date.parse(value.startedAt) > nowMs ||
+    (value.endedAt !== null && Date.parse(value.endedAt) > nowMs)
   )
     return t("sessions.error.future");
   if (intersection.value) return "";
   const { taskId, record } = props.item;
   const conflictId = record.failure?.sessionId;
   const snapshot = offline.snapshot;
-  const sessions = [
-    ...(snapshot?.activeSessions ?? []),
-    ...(snapshot?.lastDay?.weekSessions ?? []),
-    ...(snapshot?.taskDetails[taskId]?.sessions ?? []),
-  ].filter((session) => session.id !== conflictId);
+  const sessions = collectKnownSessions(
+    snapshot,
+    snapshot?.lastDay?.weekSessions ?? [],
+    snapshot?.lastDay?.todaySessions ?? [],
+    snapshot?.activeSessions ?? [],
+    offline.records,
+    offline.tasksById,
+    nowMs,
+  ).filter((session) => session.id !== conflictId);
   if (
     hasKnownOverlap(
       sessions,
@@ -185,16 +194,18 @@ const disabled = computed(
       : (choice.value === "restore" || choice.value === "retry") && !isOnline.value),
 );
 
-watch(code, () => {
-  choice.value = options.value[0]?.value ?? "discard";
-  error.value = null;
+watch([code, options], ([nextCode, nextOptions], [prevCode]) => {
+  if (nextCode !== prevCode || !nextOptions.some((option) => option.value === choice.value)) {
+    choice.value = nextOptions[0]?.value ?? "discard";
+    error.value = null;
+  }
 });
 watch(manual, async () => {
   draft.value = manual.value ? props.item : null;
   error.value = null;
   await nextTick();
   form.value
-    ?.querySelector<HTMLInputElement>(manual.value ? "input" : "input:checked")
+    ?.querySelector<HTMLElement>(manual.value ? "input" : "input:checked, button:not(:disabled)")
     ?.focus({ preventScroll: true });
 });
 async function submit() {

@@ -7,7 +7,7 @@ import {
 } from "@stt/shared";
 import * as api from "./api.ts";
 import { isOnline } from "./connection.ts";
-import { isLocalId, StorageWriteError, type QueueRecord } from "./offline/types.ts";
+import { isLocalId, StorageWriteError } from "./offline/types.ts";
 import { serverNowMs } from "./server-clock.ts";
 import { useOfflineStore } from "./stores/offline.ts";
 
@@ -61,13 +61,14 @@ export async function startTaskTimer(task: Task, activeCount: number): Promise<v
   });
 }
 
-function shouldQueueStop(session: SessionWithTask, pending: readonly QueueRecord[]): boolean {
+function shouldQueueStop(
+  session: SessionWithTask,
+  offline: ReturnType<typeof useOfflineStore>,
+): boolean {
   return (
     !isOnline.value ||
     isLocalId(session.id) ||
-    pending.some(
-      (item) => item.kind === "edit" && item.resume === true && item.sessionId === session.id,
-    )
+    offline.hasPendingSessionChange(session.task.id, session.id)
   );
 }
 
@@ -75,8 +76,8 @@ export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
   const offline = useOfflineStore();
   const stoppedAt = new Date(serverNowMs()).toISOString();
   await persistTimerAction(async () => {
-    const queued = sessions.filter((session) => shouldQueueStop(session, offline.pending));
-    const direct = sessions.filter((session) => !shouldQueueStop(session, offline.pending));
+    const queued = sessions.filter((session) => shouldQueueStop(session, offline));
+    const direct = sessions.filter((session) => !shouldQueueStop(session, offline));
     await Promise.all([
       ...(queued.length > 0 ? [offline.enqueueStopAll(queued, stoppedAt)] : []),
       ...direct.map(async (session) => {
@@ -102,6 +103,7 @@ export async function stopTimers(sessions: SessionWithTask[]): Promise<void> {
             record: {
               kind: "stop",
               sessionId: session.id,
+              startedAt: session.startedAt,
               taskTitle: session.task.title,
               projectId: session.task.projectId,
               idempotencyKey,

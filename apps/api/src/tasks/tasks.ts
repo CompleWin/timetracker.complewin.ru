@@ -6,11 +6,11 @@ import {
   type TaskListQuery,
   type UpdateTaskBody,
 } from "@stt/shared";
-import { and, eq, isNotNull, isNull, or, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { archivedAtAfter } from "../db/archive.ts";
 import type { Database } from "../db/client.ts";
 import { sortByName } from "../db/order.ts";
-import { projects, tasks, timeEntries, timerRuns } from "../db/schema.ts";
+import { projects, tasks, timeEntries, timerRuns, users } from "../db/schema.ts";
 import { notFound, taskArchived, validationError } from "../http/errors.ts";
 import { rememberDeletedNotionPage } from "../notion/deleted-pages.ts";
 import { isActiveProject } from "../projects/projects.ts";
@@ -87,7 +87,7 @@ export async function updateTask(
   await ensureProjectUsable(db, userId, changes.projectId);
   const stopped = changes.archived === true ? await stopTaskEntries(db, userId, id, now) : [];
   const projectChangedAt = changedAt(current.projectId, changes.projectId, now);
-  const [row] = await db
+  const updateStatement = db
     .update(tasks)
     .set({
       title: changes.title,
@@ -102,13 +102,29 @@ export async function updateTask(
     })
     .where(and(eq(tasks.userId, userId), eq(tasks.id, id)))
     .returning();
+  const [row] =
+    changes.archived === true
+      ? (
+          await db.batch([
+            db
+              .update(users)
+              .set({ timerRevision: sql`${users.timerRevision} + 1` })
+              .where(eq(users.id, userId)),
+            updateStatement,
+          ])
+        )[1]
+      : await updateStatement;
   if (row === undefined) throw notFound();
   if (changesNotionPage(changes) || stopped.length > 0) await enqueueTasks(db, userId, [id], now);
   return withTimer(db, row, now);
 }
 
 export async function deleteTask(db: Database, userId: string, id: string): Promise<void> {
-  const [, , , removed] = await db.batch([
+  const [, , , , removed] = await db.batch([
+    db
+      .update(users)
+      .set({ timerRevision: sql`${users.timerRevision} + 1` })
+      .where(eq(users.id, userId)),
     rememberDeletedNotionPage(db, userId, id),
     db.delete(timerRuns).where(and(eq(timerRuns.userId, userId), eq(timerRuns.taskId, id))),
     db.delete(timeEntries).where(and(eq(timeEntries.userId, userId), eq(timeEntries.taskId, id))),

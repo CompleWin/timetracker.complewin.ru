@@ -67,7 +67,7 @@ const { t } = useI18n();
           v-else-if="reason"
           class="inline-flex items-center gap-1.5 rounded-full bg-danger-soft px-3 py-1 text-meta font-semibold text-danger-ink"
         >
-          <CircleAlert :size="13" aria-hidden="true" />{{ reason }}
+          <CircleAlert :size="13" aria-hidden="true" class="shrink-0" />{{ reason }}
         </span>
       </div>
     </div>

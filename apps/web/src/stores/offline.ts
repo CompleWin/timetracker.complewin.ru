@@ -171,7 +171,10 @@ export const useOfflineStore = defineStore("offline", () => {
   function ensureListeners(): void {
     if (listenersAttached) return;
     listenersAttached = true;
-    stopReconnectListener = onReconnect(() => void resumeQueue());
+    stopReconnectListener = onReconnect(() => {
+      retryAttempt = 0;
+      void resumeQueue();
+    });
     stopQueueListener = listenQueueChanges((changedUserId, source) => {
       if (source === "account") {
         if (ownerUserId.value !== null) void checkOwner();
@@ -200,7 +203,7 @@ export const useOfflineStore = defineStore("offline", () => {
   async function checkOwner(): Promise<void> {
     const userId = ownerUserId.value;
     if (userId !== null && (await readLastUserId()) !== userId && ownerUserId.value === userId)
-      pauseForUnauthorized();
+      resetOwner(true);
   }
 
   function nextTimestamp(after = 0): number {
