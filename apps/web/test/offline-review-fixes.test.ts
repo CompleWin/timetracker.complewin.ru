@@ -250,6 +250,7 @@ describe("offline review findings", () => {
     expect(store.ownerUserId).toBeNull();
 
     // Fresh store simulating app relaunch offline.
+    store.$dispose();
     setActivePinia(createPinia());
     setOnline(false);
     const reopened = useOfflineStore();
@@ -557,6 +558,7 @@ describe("offline review findings", () => {
     await stopTimers([withTask(running, runningTask)]);
 
     // Simulate closing and reopening offline before any GET reload succeeds.
+    store.$dispose();
     setActivePinia(createPinia());
     setOnline(false);
     const reopened = useOfflineStore();

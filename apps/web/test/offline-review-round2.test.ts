@@ -172,6 +172,7 @@ describe("offline review round 2 findings", () => {
     });
 
     // Fresh boot offline.
+    offline.$dispose();
     setActivePinia(createPinia());
     setOnline(false);
     globalThis.fetch = vi.fn(() =>
@@ -185,28 +186,28 @@ describe("offline review round 2 findings", () => {
     expect(session.unverified).toBe(true);
 
     // Network returns but /api/me temporarily responds 503.
-    setOnline(true);
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/me") return jsonResponse({ error: { code: "internal_error" } }, 503);
       throw new TypeError(`Unexpected ${url}`);
     }) as unknown as typeof globalThis.fetch;
+    setOnline(true);
 
     await session.refreshTrackerSettings();
     expect(session.user?.id).toBe(USER_A.id);
     expect(session.unverified).toBe(true);
+    expect(reopenedOffline.authPaused).toBe(true);
+    expect(reopenedOffline.pendingCount).toBe(1);
 
     // Server recovers: /api/me returns 200 and queued session syncs.
     let syncedCreate = false;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/me" && (init?.method ?? "GET") === "GET") {
+      const method = init?.method ?? "GET";
+      if (url === "/api/me" && (method === "GET" || method === "HEAD" || method === "PATCH")) {
         return jsonResponse({ user: USER_A }, 200);
       }
-      if (url === "/api/me" && init?.method === "PATCH") {
-        return jsonResponse({ user: USER_A }, 200);
-      }
-      if (url === `/api/tasks/${TASK_ANKI.id}/sessions` && init?.method === "POST") {
+      if (url === `/api/tasks/${TASK_ANKI.id}/sessions` && method === "POST") {
         syncedCreate = true;
         return jsonResponse(
           {
@@ -215,7 +216,7 @@ describe("offline review round 2 findings", () => {
           201,
         );
       }
-      throw new TypeError(`Unexpected ${init?.method ?? "GET"} ${url}`);
+      throw new TypeError(`Unexpected ${method} ${url}`);
     }) as unknown as typeof globalThis.fetch;
 
     await session.refreshTrackerSettings();
@@ -225,6 +226,7 @@ describe("offline review round 2 findings", () => {
 
     expect(session.user?.id).toBe(USER_A.id);
     expect(session.unverified).toBe(false);
+    expect(reopenedOffline.authPaused).toBe(false);
     expect(syncedCreate).toBe(true);
     expect(reopenedOffline.pendingCount).toBe(0);
   });
