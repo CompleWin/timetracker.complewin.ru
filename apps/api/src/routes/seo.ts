@@ -19,6 +19,8 @@ const publicPages = new Map<string, PublicPage>([
   ["/terms", { title: "terms.title", description: "terms.intro" }],
 ]);
 const appPaths = new Set(["/login", "/tasks", "/archive", "/settings"]);
+const CLOUDFLARE_ANALYTICS_SNIPPET =
+  "<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{\"token\": \"4267ae9854f0470d83fe84d0b6a0fd63\"}'></script><!-- End Cloudflare Web Analytics -->";
 
 export function isAppPage(path: string): boolean {
   return publicPages.has(path) || appPaths.has(path) || /^\/tasks\/[^/]+$/.test(path);
@@ -66,7 +68,7 @@ export function renderAppPage(
   headers.set("Cache-Control", "no-store");
   headers.append("Vary", "Accept-Language");
 
-  return new HTMLRewriter()
+  const rewriter = new HTMLRewriter()
     .on("html", {
       element(element) {
         element.setAttribute("lang", locale);
@@ -81,8 +83,15 @@ export function renderAppPage(
       element(element) {
         element.append(head.join("\n"), { html: true });
       },
-    })
-    .transform(new Response(asset.body, { status, headers }));
+    });
+  if (c.env.ENV === "production") {
+    rewriter.on("body", {
+      element(element) {
+        element.append(CLOUDFLARE_ANALYTICS_SNIPPET, { html: true });
+      },
+    });
+  }
+  return rewriter.transform(new Response(asset.body, { status, headers }));
 }
 
 function publicTags(

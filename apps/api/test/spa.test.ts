@@ -57,15 +57,19 @@ type Head = {
   alternates: { lang: string | null; href: string | null }[];
 };
 
-async function getInProduction(path: string): Promise<TestResponse> {
+async function getInEnv(targetEnv: string, path: string): Promise<TestResponse> {
   const bindings = env as { ENV: string };
   const previous = bindings.ENV;
-  bindings.ENV = "production";
+  bindings.ENV = targetEnv;
   try {
     return await api.get(path);
   } finally {
     bindings.ENV = previous;
   }
+}
+
+function getInProduction(path: string): Promise<TestResponse> {
+  return getInEnv("production", path);
 }
 
 function readText(response: TestResponse, status: number, contentType: RegExp): string {
@@ -327,4 +331,25 @@ describe("страница SPA", () => {
 
     expect(head.openGraph).not.toHaveProperty("og:image");
   });
+
+  it.each(["/", "/tasks"])(
+    "в production на %s в body добавляется сниппет Cloudflare Web Analytics",
+    async (path) => {
+      const { html } = await readPage(await getInProduction(path));
+      const body = html.match(BODY)?.[0] ?? "";
+
+      expect(body).toContain(
+        `<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4267ae9854f0470d83fe84d0b6a0fd63"}'></script><!-- End Cloudflare Web Analytics -->`,
+      );
+    },
+  );
+
+  it.each(["test", "dev", "staging"])(
+    "в %s сниппет Cloudflare Web Analytics не добавляется",
+    async (targetEnv) => {
+      const { html } = await readPage(await getInEnv(targetEnv, "/"));
+
+      expect(html).not.toContain("cloudflareinsights.com");
+    },
+  );
 });
