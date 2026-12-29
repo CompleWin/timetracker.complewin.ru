@@ -106,6 +106,23 @@ async function enqueueWhere(
   now: Date,
   mode: QueueMode,
 ): Promise<string[]> {
+  const rows = await queueStatement(db, userId, condition, now, mode).returning({
+    taskId: syncOutbox.taskId,
+  });
+  return rows.map(({ taskId }) => taskId);
+}
+
+export function queueSessionChange(db: Database, userId: string, taskId: string, now: Date) {
+  return queueStatement(db, userId, eq(tasks.id, taskId), now, "event");
+}
+
+function queueStatement(
+  db: Database,
+  userId: string,
+  condition: SQL | undefined,
+  now: Date,
+  mode: QueueMode,
+) {
   const candidates = db
     .select({
       taskId: tasks.id,
@@ -120,12 +137,9 @@ async function enqueueWhere(
       and(eq(tasks.userId, userId), isNotNull(tasks.notionPageId), condition, hasConnection(db)),
     );
   const insert = db.insert(syncOutbox).select(candidates);
-  const queued =
-    mode === "event"
-      ? insert.onConflictDoUpdate({ target: syncOutbox.taskId, set: freshEvent(now) })
-      : insert.onConflictDoNothing();
-  const rows = await queued.returning({ taskId: syncOutbox.taskId });
-  return rows.map(({ taskId }) => taskId);
+  return mode === "event"
+    ? insert.onConflictDoUpdate({ target: syncOutbox.taskId, set: freshEvent(now) })
+    : insert.onConflictDoNothing();
 }
 
 function freshEvent(now: Date) {

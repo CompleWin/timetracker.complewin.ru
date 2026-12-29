@@ -16,15 +16,19 @@ export function stopButtons(locale: Locale, sessions: SessionWithTask[]): ReplyM
     sessions.map((session) => [
       {
         text: t(locale, "bot.stopButton", { title: session.task.title }),
-        callback_data: stopData(session.id),
+        callback_data: stopData(session.runId ?? session.id),
       },
     ]),
   );
 }
 
-export function reminderButtons(locale: Locale, sessionId: string): ReplyMarkup {
+export function reminderButtons(
+  locale: Locale,
+  sessionId: string,
+  runId: string | null,
+): ReplyMarkup {
   return markup([
-    [{ text: t(locale, "bot.reminder.stop"), callback_data: stopData(sessionId) }],
+    [{ text: t(locale, "bot.reminder.stop"), callback_data: stopData(runId ?? sessionId) }],
     [{ text: t(locale, "bot.reminder.snooze"), callback_data: snoozeData(sessionId) }],
   ]);
 }
@@ -35,8 +39,8 @@ export function withoutButton(keyboard: InlineKeyboard, data: string): InlineKey
     .filter((row) => row.length > 0);
 }
 
-function stopData(sessionId: string): string {
-  return `stop:${sessionId}`;
+function stopData(runId: string): string {
+  return `stop:${runId}`;
 }
 
 function snoozeData(sessionId: string): string {

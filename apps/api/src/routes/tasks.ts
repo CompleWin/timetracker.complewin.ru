@@ -1,6 +1,7 @@
 import {
   createSessionBody,
   createTaskBody,
+  startTimerBody,
   taskListQuery,
   taskSessionsQuery,
   updateTaskBody,
@@ -8,7 +9,8 @@ import {
 import { Hono } from "hono";
 import { database } from "../db/client.ts";
 import type { AuthedEnv } from "../env.ts";
-import { jsonBody, queryParams } from "../http/validation.ts";
+import { readIdempotencyKey, runIdempotent } from "../http/idempotency.ts";
+import { jsonBody, optionalJsonBody, queryParams } from "../http/validation.ts";
 import { createTask, deleteTask, getTask, listTasks, updateTask } from "../tasks/tasks.ts";
 import { addSession } from "../timers/session-edits.ts";
 import { listTaskSessions, startTimer, stopTaskTimer } from "../timers/timers.ts";
@@ -41,8 +43,14 @@ export const tasks = new Hono<AuthedEnv>()
     return c.body(null, 204);
   })
   .post("/:id/start", async (c) => {
-    const session = await startTimer(database(c.env), c.var.user.id, c.req.param("id"), c.var.now);
-    return c.json({ session }, 201);
+    const key = readIdempotencyKey(c);
+    const body = await optionalJsonBody(c, startTimerBody);
+    const startedAt = body?.startedAt === undefined ? undefined : new Date(body.startedAt);
+    const db = database(c.env);
+    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 201, (write) =>
+      startTimer(write, c.req.param("id"), startedAt),
+    );
+    return c.json(reply.body, reply.status);
   })
   .post("/:id/stop", async (c) => {
     const session = await stopTaskTimer(
@@ -64,12 +72,10 @@ export const tasks = new Hono<AuthedEnv>()
     return c.json({ sessions });
   })
   .post("/:id/sessions", jsonBody(createSessionBody), async (c) => {
-    const session = await addSession(
-      database(c.env),
-      c.var.user.id,
-      c.req.param("id"),
-      c.req.valid("json"),
-      c.var.now,
+    const key = readIdempotencyKey(c);
+    const db = database(c.env);
+    const reply = await runIdempotent(db, c.var.user.id, key, c.var.now, 201, (write) =>
+      addSession(write, c.req.param("id"), c.req.valid("json")),
     );
-    return c.json({ session }, 201);
+    return c.json(reply.body, reply.status);
   });

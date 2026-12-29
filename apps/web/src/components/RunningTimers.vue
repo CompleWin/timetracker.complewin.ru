@@ -3,7 +3,6 @@ import { Square } from "@lucide/vue";
 import type { Project, SessionWithTask } from "@stt/shared";
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
-import { isOnline } from "../connection.ts";
 import RunningTimer from "./RunningTimer.vue";
 import AppButton from "./ui/AppButton.vue";
 
@@ -30,13 +29,7 @@ const heading = computed(() =>
   <section :aria-labelledby="headingId">
     <div class="flex min-h-8 items-center justify-between gap-3 pt-2 pr-3.5 pl-5">
       <h2 :id="headingId" class="text-caps text-fg-faint uppercase">{{ heading }}</h2>
-      <AppButton
-        v-if="sessions.length > 1"
-        variant="quiet"
-        size="xs"
-        :disabled="!isOnline"
-        @click="emit('stopAll')"
-      >
+      <AppButton v-if="sessions.length > 1" variant="quiet" size="xs" @click="emit('stopAll')">
         <Square :size="10" aria-hidden="true" class="fill-current" />
         {{ t("timers.stopAll") }}
       </AppButton>

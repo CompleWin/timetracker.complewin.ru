@@ -6,6 +6,7 @@ import { createTask, taskPath, type TestTask } from "./tasks.ts";
 
 export type TestTimerSession = {
   id: string;
+  runId: string | null;
   taskId: string;
   startedAt: string;
   endedAt: string | null;

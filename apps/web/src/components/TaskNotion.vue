@@ -3,6 +3,7 @@ import { ExternalLink } from "@lucide/vue";
 import { notionBlockPositions, type NotionBlockPosition } from "@stt/shared";
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
+import { isOnline } from "../connection.ts";
 import AppField from "./ui/AppField.vue";
 import AppIsland from "./ui/AppIsland.vue";
 
@@ -42,6 +43,7 @@ function toBlockPosition(value: string): NotionBlockPosition | null {
       kind="select"
       :label="t('tasks.blockPosition')"
       :note="t('tasks.blockPosition.note')"
+      :disabled="!isOnline"
       class="mt-4"
     >
       <option :value="INHERIT">{{ t("tasks.blockPosition.inherit") }}</option>

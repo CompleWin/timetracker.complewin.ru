@@ -4,6 +4,7 @@ import { computed, ref, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import * as api from "../api.ts";
 import { isOnline } from "../connection.ts";
+import { startTaskTimer } from "../timers.ts";
 import AppButton from "./ui/AppButton.vue";
 import AppField from "./ui/AppField.vue";
 import AppFormError from "./ui/AppFormError.vue";
@@ -18,6 +19,7 @@ const props = defineProps<{
   task?: Task;
   projectId?: string;
   withoutStart?: boolean;
+  activeCount?: number;
   onlineOnly?: boolean;
 }>();
 const emit = defineEmits<{ close: []; saved: []; created: [] }>();
@@ -65,7 +67,7 @@ async function create(): Promise<void> {
 
 async function start(task: Task): Promise<void> {
   try {
-    await api.startTimer(task.id);
+    await startTaskTimer(task, props.activeCount ?? 0);
     emit("saved");
   } catch (error) {
     startError.value = startErrorKey(error);

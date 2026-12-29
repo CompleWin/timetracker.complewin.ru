@@ -6,6 +6,7 @@ import {
   type MessageKey,
   type Project,
   type Session,
+  type SessionFieldEditedAt,
   type Task,
 } from "@stt/shared";
 import {
@@ -21,6 +22,10 @@ import {
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
 import * as api from "../api.ts";
+import { isOnline } from "../connection.ts";
+import { hasKnownOverlap } from "../offline/projection.ts";
+import { isLocalId, StorageWriteError } from "../offline/types.ts";
+import { serverNowMs } from "../server-clock.ts";
 import {
   editedTime,
   endsAfterStart,
@@ -30,6 +35,7 @@ import {
   type EditedSession,
   type SessionFormErrors,
 } from "../session-form.ts";
+import { useOfflineStore } from "../stores/offline.ts";
 import TaskPicker from "./TaskPicker.vue";
 import AppButton from "./ui/AppButton.vue";
 import AppConfirmDialog from "./ui/AppConfirmDialog.vue";
@@ -58,6 +64,7 @@ const props = withDefaults(
     chosenTaskId?: string | null;
     range?: SessionRange;
     linkToTask?: boolean;
+    knownSessions?: Session[];
   }>(),
   {
     session: undefined,
@@ -66,11 +73,13 @@ const props = withDefaults(
     chosenTaskId: null,
     range: undefined,
     linkToTask: false,
+    knownSessions: () => [],
   },
 );
 const emit = defineEmits<{ close: []; saved: [] }>();
 
 const { t } = useI18n();
+const offline = useOfflineStore();
 const formId = useId();
 const taskFieldId = useId();
 const pickerId = useId();
@@ -89,7 +98,9 @@ const isRunning = props.session?.endedAt === null;
 const chosenTask = computed(() =>
   props.taskPicker?.tasks.find((task) => task.id === chosenTaskId.value),
 );
-const targetTaskId = computed(() => props.task?.id ?? chosenTask.value?.id);
+const targetTaskId = computed(
+  () => props.task?.id ?? chosenTask.value?.id ?? props.session?.taskId,
+);
 const taskLabel = computed(() => {
   const task = chosenTask.value;
   if (task === undefined) return t("sessions.chooseTask");
@@ -207,13 +218,54 @@ async function save(): Promise<void> {
   errors.value = {};
   saving.value = true;
   try {
+    const localErrors = validateOffline(edited);
+    if (localErrors !== null) {
+      errors.value = localErrors;
+      return;
+    }
     await submit(edited);
     emit("saved");
   } catch (error) {
-    errors.value = submitErrors(error);
+    if (error instanceof StorageWriteError) {
+      errors.value = { form: "offline.storageError" };
+    } else {
+      errors.value = submitErrors(error);
+    }
   } finally {
     saving.value = false;
   }
+}
+
+function shouldQueueWrite(): boolean {
+  if (!isOnline.value) return true;
+  const sessionId = props.session?.id;
+  if (sessionId !== undefined && isLocalId(sessionId)) return true;
+  return offline.hasPendingSessionChange(targetTaskId.value, sessionId);
+}
+
+function validateOffline(edited: EditedSession): SessionFormErrors | null {
+  if (!shouldQueueWrite()) return null;
+  const nowMs = serverNowMs();
+  if (Date.parse(edited.startedAt) > nowMs) {
+    return { startedAt: "sessions.error.future" };
+  }
+  if (edited.endedAt !== null && Date.parse(edited.endedAt) > nowMs) {
+    return { endedAt: "sessions.error.future" };
+  }
+  const taskId = targetTaskId.value;
+  if (
+    taskId !== undefined &&
+    hasKnownOverlap(
+      props.knownSessions,
+      taskId,
+      edited.startedAt,
+      edited.endedAt,
+      props.session?.id,
+    )
+  ) {
+    return { form: "sessions.error.overlap" };
+  }
+  return null;
 }
 
 function editedSession(): EditedSession {
@@ -226,17 +278,94 @@ function editedSession(): EditedSession {
   };
 }
 
+function targetTaskInfo(): { id: string; title: string; projectId: string | null } | undefined {
+  if (props.task !== undefined) {
+    return {
+      id: props.task.id,
+      title: props.task.title,
+      projectId: props.task.project?.id ?? null,
+    };
+  }
+  if (chosenTask.value !== undefined) {
+    return {
+      id: chosenTask.value.id,
+      title: chosenTask.value.title,
+      projectId: chosenTask.value.projectId,
+    };
+  }
+  return undefined;
+}
+
 async function submit({ endedAt, ...edited }: EditedSession): Promise<void> {
   if (props.session !== undefined) return saveChanges(props.session, { ...edited, endedAt });
-  const taskId = targetTaskId.value;
-  if (endedAt !== null && taskId !== undefined) {
-    await api.createSession(taskId, { ...edited, endedAt });
+  const task = targetTaskInfo();
+  if (endedAt === null || task === undefined) return;
+  const payload = { ...edited, endedAt };
+  const idempotencyKey = crypto.randomUUID();
+  if (shouldQueueWrite()) {
+    await offline.enqueueCreate(task, payload, idempotencyKey);
+    return;
+  }
+  try {
+    const change = await api.createSession(task.id, payload, { idempotencyKey });
+    await offline.confirmDirectChange({
+      record: {
+        kind: "create",
+        taskTitle: task.title,
+        projectId: task.projectId,
+        idempotencyKey,
+      },
+      change,
+    });
+  } catch (error) {
+    await offline.enqueueCreate(task, payload, idempotencyKey, api.retryAt(error));
   }
 }
 
 async function saveChanges(session: Session, edited: EditedSession): Promise<void> {
   const changes = sessionChanges(session, edited);
-  if (Object.keys(changes).length > 0) await api.updateSession(session.id, changes);
+  if (Object.keys(changes).length === 0) return;
+  const nowIso = new Date(serverNowMs()).toISOString();
+  const fieldEditedAt: SessionFieldEditedAt = {
+    ...(changes.startedAt !== undefined && { startedAt: nowIso }),
+    ...(changes.endedAt !== undefined && { endedAt: nowIso }),
+    ...(changes.note !== undefined && { note: nowIso }),
+  };
+  const task = targetTaskInfo() ?? { id: session.taskId, title: "", projectId: null };
+  const idempotencyKey = crypto.randomUUID();
+  if (shouldQueueWrite()) {
+    await offline.enqueueEdit(session, task, changes, fieldEditedAt, idempotencyKey);
+    if (changes.note !== undefined) offline.setLiveNote(session.id, null);
+    return;
+  }
+  try {
+    const change = await api.updateSession(
+      session.id,
+      { ...changes, fieldEditedAt },
+      { idempotencyKey },
+    );
+    if (changes.note !== undefined) offline.setLiveNote(session.id, null);
+    await offline.confirmDirectChange({
+      record: {
+        kind: "edit",
+        sessionId: session.id,
+        taskTitle: task.title,
+        projectId: task.projectId,
+        idempotencyKey,
+      },
+      change,
+    });
+  } catch (error) {
+    await offline.enqueueEdit(
+      session,
+      task,
+      changes,
+      fieldEditedAt,
+      idempotencyKey,
+      api.retryAt(error),
+    );
+    if (changes.note !== undefined) offline.setLiveNote(session.id, null);
+  }
 }
 
 async function remove(): Promise<void> {
@@ -341,9 +470,10 @@ function message(key: MessageKey | undefined): string | undefined {
     </form>
     <template #actions>
       <AppButton
-        v-if="session"
+        v-if="session && !isLocalId(session.id)"
         variant="ghost-danger"
         class="md:mr-auto"
+        :disabled="!isOnline"
         @click="confirmingDelete = true"
       >
         {{ t("sessions.delete") }}

@@ -62,13 +62,19 @@ const lastStart = computed(() =>
         {{ project?.name ?? t("home.noProject") }}
       </AppSectionLabel>
       <div class="-mr-2 flex gap-0.5">
-        <AppIconButton size="toolbar" :label="t('tasks.edit')" @click="emit('edit')">
+        <AppIconButton
+          size="toolbar"
+          :label="t('tasks.edit')"
+          :disabled="!isOnline"
+          @click="emit('edit')"
+        >
           <Pencil :size="17" aria-hidden="true" />
         </AppIconButton>
         <AppIconButton
           v-if="active"
           size="toolbar"
           :label="t('actions.archive')"
+          :disabled="!isOnline"
           @click="emit('archive')"
         >
           <Archive :size="17" aria-hidden="true" />
@@ -109,7 +115,6 @@ const lastStart = computed(() =>
           :label="t('timers.stopTask', { title: task.title })"
           size="2xl"
           tone="stop"
-          :disabled="!isOnline"
           @click="emit('stop')"
         >
           <Square :size="15" aria-hidden="true" class="fill-current" />
@@ -122,7 +127,6 @@ const lastStart = computed(() =>
           size="2xl"
           tone="start"
           class="ml-auto"
-          :disabled="!isOnline"
           @click="emit('start')"
         >
           <Play :size="17" aria-hidden="true" class="translate-x-0.5 fill-current" />

@@ -19,6 +19,7 @@ const props = withDefaults(
     placeholder?: string;
     maxlength?: number;
     rows?: TextareaRows;
+    disabled?: boolean;
   }>(),
   {
     kind: "text",
@@ -28,6 +29,7 @@ const props = withDefaults(
     placeholder: undefined,
     maxlength: undefined,
     rows: 3,
+    disabled: false,
   },
 );
 
@@ -85,6 +87,7 @@ defineExpose({ focus });
         ref="control"
         v-model="model"
         type="search"
+        :disabled
         :class="[CONTROL, SINGLE_LINE, CALM]"
         class="rounded-full pr-4 pl-11"
       />
@@ -94,6 +97,7 @@ defineExpose({ focus });
       :id="fieldId"
       ref="control"
       v-model="model"
+      :disabled
       :aria-invalid="invalid"
       :aria-describedby="describedBy"
       :class="[CONTROL, SINGLE_LINE, state]"
@@ -109,6 +113,7 @@ defineExpose({ focus });
       :rows
       :maxlength
       :placeholder
+      :disabled
       :aria-invalid="invalid"
       :aria-describedby="describedBy"
       :class="[CONTROL, state, textareaRowsClasses[rows]]"
@@ -122,6 +127,7 @@ defineExpose({ focus });
       :type="kind"
       :maxlength
       :placeholder
+      :disabled
       :aria-invalid="invalid"
       :aria-describedby="describedBy"
       :class="[CONTROL, SINGLE_LINE, state]"

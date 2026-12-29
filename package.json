@@ -17,7 +17,7 @@
     "lint": "eslint . && prettier --check . && npm run test-maps",
     "format": "eslint . --fix && prettier --write . && npm run test-maps -- --write",
     "test-maps": "node --experimental-strip-types scripts/test-maps.ts",
-    "test": "npm run test -w @stt/shared && npm run test -w @stt/api",
+    "test": "npm run test -w @stt/shared && npm run test -w @stt/api && npm run test -w @stt/web",
     "test:e2e": "npm run test:e2e -w @stt/web",
     "db:migrate:staging": "npm run db:migrate:staging -w @stt/api",
     "db:migrate:production": "npm run db:migrate:production -w @stt/api",

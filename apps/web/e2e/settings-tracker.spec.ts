@@ -2,12 +2,12 @@ import { expect, test, type Locator, type Page, type Route } from "@playwright/t
 import { currentUser } from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { expectNoHorizontalScroll } from "./helpers/layout.ts";
+import { STATUS_OFFLINE_EMPTY } from "./helpers/offline-queue.ts";
 import { bottomEdge, boxOf } from "./helpers/picker-size.ts";
 import { chooseRadio, expectInSection, group, heading, link, textOf } from "./helpers/ui.ts";
 
 const OPTIONS = ["5", "10", "15", "20"];
 const GAP_HINT = "Пустое время между сессиями от 20 минут, его можно заполнить в один клик";
-const OFFLINE_TEXT = "Нет соединения. Данные обновятся, когда сеть вернётся.";
 const LABELS = {
   ru: {
     title: "Трекер",
@@ -115,9 +115,9 @@ for (const locale of ["ru", "en"] as const) {
 
     if (locale === "ru") {
       await context.setOffline(true);
-      const offlineBanner = page.getByRole("status").filter({ hasText: OFFLINE_TEXT });
+      const offlineBanner = page.getByRole("status").filter({ hasText: STATUS_OFFLINE_EMPTY });
       await expect(offlineBanner).toBeVisible();
-      await expect(offlineBanner).toHaveText(OFFLINE_TEXT);
+      await expect(offlineBanner).toHaveText(STATUS_OFFLINE_EMPTY);
       await expectDisabled(options);
       await expectSelected(options, "5");
       await context.setOffline(false);

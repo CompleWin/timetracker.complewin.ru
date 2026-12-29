@@ -62,7 +62,7 @@ async function addPage(page: NotionPage): Promise<void> {
 </script>
 
 <template>
-  <AppModal wide :title="t('notionPages.title')" @close="emit('close')">
+  <AppModal size="wide" :title="t('notionPages.title')" @close="emit('close')">
     <div class="flex flex-col gap-5">
       <AppField v-model="databaseId" kind="select" :label="t('notionPages.database')">
         <option v-for="database in databases" :key="database.id" :value="database.id">

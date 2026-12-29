@@ -207,7 +207,7 @@ function placeGap(gap: TimelineGap): PlacedGap | undefined {
         variant="quiet-accent"
         size="xs"
         class="ml-auto"
-        :disabled="!isOnline || dayStatus !== 'ready'"
+        :disabled="dayStatus !== 'ready'"
         @click="emit('add')"
       >
         <Plus :size="15" aria-hidden="true" />
@@ -247,7 +247,6 @@ function placeGap(gap: TimelineGap): PlacedGap | undefined {
               variant="quiet-accent"
               size="2xs"
               :aria-label="gap.fillLabel"
-              :disabled="!isOnline"
               @click="emit('fill', gap.range)"
             >
               <Plus :size="13" aria-hidden="true" />

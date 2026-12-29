@@ -1,8 +1,20 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { afternoonZone, loginInZone } from "./helpers/afternoon.ts";
+import { createTask } from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { RUSSIAN_HEADLINE } from "./helpers/landing.ts";
-import { button, dialog, field, pageTitle } from "./helpers/ui.ts";
+import {
+  addManualSessionOnHome,
+  expectPickerTasksLoaded,
+  expectQueueBanner,
+  STATUS_RETRY,
+} from "./helpers/offline-queue.ts";
+import { button, dialog, field, island, pageTitle, textOf } from "./helpers/ui.ts";
 import { urlMatching } from "./helpers/url.ts";
+
+const ZONE = afternoonZone();
+
+test.use({ timezoneId: ZONE.timezoneId });
 
 type DeletionTexts = {
   openButton: string;
@@ -82,4 +94,69 @@ test("13. в английском интерфейсе «Delete forever» акт
   const deletion = await openDeletionDialog(page, english);
 
   await expectConfirmEnabledOnlyByWord(deletion, english);
+});
+
+test("12. удаление аккаунта очищает локальный снимок и очередь в IndexedDB", async ({
+  page,
+  context,
+}) => {
+  await loginInZone(page, ZONE);
+  const task = await createTask(page, { title: "Anki" });
+  await page.goto("/");
+  await expectPickerTasksLoaded(page, task.title);
+  await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
+
+  await context.setOffline(true);
+  await addManualSessionOnHome(page, ZONE, {
+    taskTitle: task.title,
+    start: "09:00",
+    end: "09:30",
+    note: "Локальная запись",
+  });
+
+  await context.route("**/api/tasks/*/sessions", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.fulfill({
+        status: 503,
+        headers: { "x-server-now": new Date().toISOString(), "retry-after": "60" },
+        json: { error: { code: "internal_error", message: "Service unavailable" } },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await context.setOffline(false);
+  await expectQueueBanner(page, STATUS_RETRY);
+
+  const deletion = await openDeletionDialog(page, russian);
+  await field(deletion, russian.confirmField).fill(russian.confirmWord);
+  await button(deletion, russian.confirmButton).click();
+
+  await expect(page).toHaveURL(urlMatching("/"));
+  await expect(pageTitle(page, RUSSIAN_HEADLINE)).toBeVisible();
+
+  const stored = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open("stt-offline", 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const readCount = (name: string) =>
+      new Promise<number>((resolve, reject) => {
+        const tx = db.transaction(name, "readonly");
+        const req = tx.objectStore(name).count();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    const counts = {
+      meta: await readCount("meta"),
+      snapshots: await readCount("snapshots"),
+      queue: await readCount("queue"),
+    };
+    db.close();
+    return counts;
+  });
+
+  expect(stored).toEqual({ meta: 0, snapshots: 0, queue: 0 });
 });
