@@ -1,17 +1,24 @@
 import {
+  formatDuration,
   fromDateTimeLocal,
   toDateTimeLocal,
   type MessageKey,
   type Session,
   type UpdateSessionBody,
 } from "@stt/shared";
+import { currentLocale } from "./i18n.ts";
 import { HttpError } from "./api.ts";
 
-export type SessionForm = {
-  start: string;
-  end: string;
-  note: string;
+export type SessionPeriod = {
+  startedAt: string | null;
+  endedAt: string | null;
 };
+
+export function periodDuration({ startedAt, endedAt }: SessionPeriod): string | null {
+  if (!startedAt || !endedAt) return null;
+  const seconds = (Date.parse(endedAt) - Date.parse(startedAt)) / 1000;
+  return seconds > 0 ? formatDuration(seconds, currentLocale()) : null;
+}
 
 export type EditedSession = {
   startedAt: string;
@@ -24,14 +31,6 @@ export type SessionFormErrors = {
   endedAt?: MessageKey;
   form?: MessageKey;
 };
-
-export function sessionForm(session: Session | undefined, timeZone: string | null): SessionForm {
-  return {
-    start: localValue(session?.startedAt ?? null, timeZone),
-    end: localValue(session?.endedAt ?? null, timeZone),
-    note: session?.note ?? "",
-  };
-}
 
 export function editedTime(
   value: string,
@@ -63,8 +62,4 @@ export function submitErrors(error: unknown): SessionFormErrors {
   if (error.fields.includes("startedAt")) return { startedAt: "sessions.error.future" };
   if (error.fields.includes("endedAt")) return { endedAt: "sessions.error.future" };
   throw error;
-}
-
-function localValue(iso: string | null, timeZone: string | null): string {
-  return iso === null ? "" : toDateTimeLocal(iso, timeZone);
 }

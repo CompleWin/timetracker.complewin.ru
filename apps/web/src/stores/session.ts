@@ -155,12 +155,10 @@ export const useSessionStore = defineStore("session", () => {
     user.value = signedInUser;
     if (signedInUser === null) return;
     applyLocale(signedInUser.locale);
-    syncTimezone(signedInUser).catch(() => undefined);
-  }
-
-  async function syncTimezone({ timezone }: User): Promise<void> {
-    const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (browserTimezone !== timezone) await saveProfile({ timezone: browserTimezone });
+    if (signedInUser.timezone === null) {
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      saveProfile({ timezone }).catch(() => undefined);
+    }
   }
 
   async function saveProfile(changes: UpdateMeBody): Promise<void> {

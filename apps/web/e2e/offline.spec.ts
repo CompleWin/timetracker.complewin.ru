@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectPeriod } from "./helpers/period.ts";
 import { openAccountMenu } from "./helpers/account-menu.ts";
-import { addLocalSession, afternoonZone, localInput, loginInZone } from "./helpers/afternoon.ts";
+import { addLocalSession, afternoonZone, loginInZone } from "./helpers/afternoon.ts";
 import { createProject, createTask, startTimer } from "./helpers/api.ts";
 import { queueBanner, STATUS_OFFLINE_EMPTY } from "./helpers/offline-queue.ts";
 import {
@@ -117,8 +118,7 @@ test("1. без сети видна плашка пустой очереди, д
   await gap.click();
   const form = dialog(page, "Новая сессия");
   await expect(form).toBeVisible();
-  await expect(field(form, "Начало")).toHaveValue(localInput(ZONE, "09:30"));
-  await expect(field(form, "Конец")).toHaveValue(localInput(ZONE, "10:15"));
+  await expectPeriod(form, "09:30", "10:15");
   await button(form, "Закрыть").click();
   await expect(form).toBeHidden();
 

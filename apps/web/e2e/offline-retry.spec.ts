@@ -1,9 +1,9 @@
 import { expect, test, type BrowserContext, type Locator, type Route } from "@playwright/test";
+import { setPeriod } from "./helpers/period.ts";
 import {
   addLocalSession,
   afternoonZone,
   localDateRu,
-  localInput,
   localIso,
   localTime,
   loginInZone,
@@ -89,8 +89,7 @@ async function failFirst(
 }
 
 async function fillManualSession(form: Locator, note: string): Promise<void> {
-  await field(form, "Начало").fill(localInput(ZONE, "09:00"));
-  await field(form, "Конец").fill(localInput(ZONE, "09:30"));
+  await setPeriod(form, { start: "09:00", end: "09:30" });
   await field(form, "Заметка").fill(note);
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
@@ -133,12 +132,13 @@ test("4. изменение конца первой сессии после сд
   await context.setOffline(true);
   for (const [range, label, value] of [
     ["08:00–09:00", "Заметка", "План"],
-    ["10:00–11:00", "Начало", localInput(ZONE, "10:30")],
-    ["08:00–09:00", "Конец", localInput(ZONE, "09:59")],
+    ["10:00–11:00", "Начало", "10:30"],
+    ["08:00–09:00", "Конец", "09:59"],
   ] as const) {
     await sessionBlock(page, task.title, range).click();
     const form = dialog(page, "Сессия");
-    await field(form, label).fill(value);
+    if (label === "Заметка") await field(form, label).fill(value);
+    else await setPeriod(form, label === "Начало" ? { start: value } : { end: value });
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
   }
@@ -161,7 +161,7 @@ test("4. продление новой офлайн-сессии после сд
   await expect(sessionBlock(page, task.title, "10:00–11:00")).toBeVisible();
   await context.setOffline(true);
 
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: task.title,
     start: "08:00",
     end: "09:00",
@@ -170,13 +170,13 @@ test("4. продление новой офлайн-сессии после сд
 
   await sessionBlock(page, task.title, "10:00–11:00").click();
   const secondForm = dialog(page, "Сессия");
-  await field(secondForm, "Начало").fill(localInput(ZONE, "10:30"));
+  await setPeriod(secondForm, { start: "10:30" });
   await button(secondForm, "Сохранить").click();
   await expect(secondForm).toBeHidden();
 
   await sessionBlock(page, task.title, "08:00–09:00").click();
   const firstForm = dialog(page, "Сессия");
-  await field(firstForm, "Конец").fill(localInput(ZONE, "09:59"));
+  await setPeriod(firstForm, { end: "09:59" });
   await button(firstForm, "Сохранить").click();
   await expect(firstForm).toBeHidden();
 
@@ -325,7 +325,7 @@ for (const location of ["главная", "страница задачи"] as co
     }
     const retry = await failFirst(context, [`/api/tasks/${task.id}/sessions`], "POST", status);
     if (home) {
-      await addManualSessionOnHome(page, ZONE, {
+      await addManualSessionOnHome(page, {
         taskTitle: task.title,
         start: "09:00",
         end: "09:30",
@@ -362,7 +362,7 @@ for (const location of ["главная", "страница задачи"] as co
     const retry = await failFirst(context, [`/api/sessions/${original.id}`], "PATCH", status);
     await row.click();
     const form = dialog(page, "Сессия");
-    await field(form, "Конец").fill(localInput(ZONE, "09:40"));
+    await setPeriod(form, { end: "09:40" });
     await field(form, "Заметка").fill("Итог");
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
@@ -504,7 +504,7 @@ test("22. перезагрузка сохраняет паузу Retry-After и 
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, { taskTitle: task.title, start: "09:00", end: "09:30" });
+  await addManualSessionOnHome(page, { taskTitle: task.title, start: "09:00", end: "09:30" });
   await expectQueueBanner(page, STATUS_OFFLINE_SAVED);
 
   const retry = await failFirst(context, [`/api/tasks/${task.id}/sessions`], "POST", 429, 5);
@@ -599,7 +599,7 @@ test.describe("Повторная отправка и сверка офлайн-
       };
     }, path);
 
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: task.title,
       start: "09:00",
       end: "09:30",
@@ -670,8 +670,7 @@ test.describe("Повторная отправка и сверка офлайн-
     async function add(start: string, end: string) {
       await button(page, "Добавить вручную").click();
       await selectTaskInSessionDialog(form, task.title);
-      await field(form, "Начало").fill(`${date}T${start}`);
-      await field(form, "Конец").fill(`${date}T${end}`);
+      await setPeriod(form, { date, start, end });
       await button(form, "Сохранить").click();
     }
 
@@ -717,13 +716,13 @@ test.describe("Повторная отправка и сверка офлайн-
 
     await sessionBlock(page, task.title, "09:00–идёт").click();
     const stopForm = dialog(page, "Сессия");
-    await field(stopForm, "Конец").fill(localInput(ZONE, "09:20"));
+    await setPeriod(stopForm, { end: "09:20" });
     await button(stopForm, "Сохранить").click();
     await expect(stopForm).toBeHidden();
     await expectQueueBanner(page, STATUS_RETRY);
     await expect(runningNow(page)).toHaveCount(0);
 
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: task.title,
       start: "09:30",
       end: "09:45",
@@ -732,8 +731,7 @@ test.describe("Повторная отправка и сверка офлайн-
 
     await sessionBlock(page, task.title, "08:00–08:30").click();
     const editForm = dialog(page, "Сессия");
-    await field(editForm, "Начало").fill(localInput(ZONE, "09:50"));
-    await field(editForm, "Конец").fill(localInput(ZONE, "10:05"));
+    await setPeriod(editForm, { start: "09:50", end: "10:05" });
     await button(editForm, "Сохранить").click();
     await expect(editForm).toBeHidden();
 
@@ -782,7 +780,7 @@ test.describe("Повторная отправка и сверка офлайн-
     await expectQueueBanner(page, STATUS_RETRY);
     await expect(stop).toBeHidden();
 
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: task.title,
       start: "09:30",
       end: "09:45",
@@ -825,13 +823,13 @@ test.describe("Повторная отправка и сверка офлайн-
 
     await sessionBlock(page, task.title, "09:00–09:30").click();
     const firstForm = dialog(page, "Сессия");
-    await field(firstForm, "Конец").fill(localInput(ZONE, "09:15"));
+    await setPeriod(firstForm, { end: "09:15" });
     await button(firstForm, "Сохранить").click();
     await expect(firstForm).toBeHidden();
     await expectQueueBanner(page, STATUS_RETRY);
     await expect(sessionBlock(page, task.title, "09:00–09:15")).toBeVisible();
 
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: task.title,
       start: "09:18",
       end: "09:25",
@@ -840,7 +838,7 @@ test.describe("Повторная отправка и сверка офлайн-
 
     await sessionBlock(page, task.title, "09:40–10:00").click();
     const secondForm = dialog(page, "Сессия");
-    await field(secondForm, "Начало").fill(localInput(ZONE, "09:27"));
+    await setPeriod(secondForm, { start: "09:27" });
     await button(secondForm, "Сохранить").click();
     await expect(secondForm).toBeHidden();
 
@@ -982,8 +980,7 @@ test.describe("Повторная отправка и сверка офлайн-
     const form = dialog(page, "Новая сессия");
     await selectTaskInSessionDialog(form, task.title);
     const date = oldStart.slice(0, 10);
-    await field(form, "Начало").fill(`${date}T09:15`);
-    await field(form, "Конец").fill(`${date}T09:45`);
+    await setPeriod(form, { date, start: "09:15", end: "09:45" });
     await button(form, "Сохранить").click();
 
     await expect(textOf(form, "Пересекается с другой сессией этой задачи")).toBeVisible();

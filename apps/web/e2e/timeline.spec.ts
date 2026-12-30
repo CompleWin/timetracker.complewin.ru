@@ -1,6 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectPeriod, periodField, periodTime, setPeriod } from "./helpers/period.ts";
 import {
   activeTimers,
+  addSession,
   createProject,
   createTask,
   pinTask,
@@ -11,7 +13,8 @@ import {
 import {
   addLocalSession,
   afternoonZone,
-  localInput,
+  localDateRu,
+  localIso,
   localTime,
   loginInZone,
   weekdayDateRu,
@@ -28,6 +31,7 @@ import {
   link,
   textOf,
 } from "./helpers/ui.ts";
+import { nextApiRead, returnToTab } from "./helpers/timeline.ts";
 import { urlMatching } from "./helpers/url.ts";
 
 const ZONE = afternoonZone();
@@ -127,6 +131,49 @@ test("35. пауза 15 мин между сессиями пропуска не
   await expect(page.getByText(/^Пропуск /)).toHaveCount(0);
 });
 
+test("3. у ночной сессии видны настоящие даты, автообновление и повторное открытие сохраняют правку", async ({
+  page,
+}) => {
+  const task = await createTask(page, { title: "Чтение" });
+  const startedAt = localIso(ZONE, "23:30", 1);
+  const endedAt = localIso(ZONE, "01:00");
+  await addSession(page, task.id, { startedAt, endedAt });
+  await page.goto("/");
+  const week = group(page, "Неделя");
+  const yesterday = new Date(startedAt).toLocaleDateString("ru-RU", {
+    timeZone: ZONE.timezoneId,
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
+  if (yesterday.startsWith("воскресенье,")) await button(week, "Предыдущая неделя").click();
+  await button(week, yesterday).click();
+  await page.getByRole("button", { name: /^Изменить сессию Чтение,/ }).click();
+  const form = dialog(page, "Сессия");
+  const period = periodField(form);
+  await expectPeriod(form, "23:30", "01:00");
+  await expect(textOf(period, localDateRu(ZONE, startedAt))).toBeVisible();
+  await expect(textOf(period, localDateRu(ZONE, endedAt))).toBeVisible();
+
+  await period.press("Enter");
+  const start = periodTime(form, "Начало");
+  const end = periodTime(form, "Конец");
+  await start.fill("23:40");
+  await end.fill("01:15");
+  const refresh = nextApiRead(page, 10_000);
+  await returnToTab(page);
+  await refresh;
+  await expect(start).toHaveValue("23:40");
+  await expect(end).toHaveValue("01:15");
+  await button(form, "Готово").click();
+  await expectPeriod(form, "23:40", "01:15");
+  await period.press("Enter");
+  await expect(start).toHaveValue("23:40");
+  await expect(end).toHaveValue("01:15");
+  await expect(group(form, "Начало")).toContainText(localDateRu(ZONE, startedAt));
+  await expect(group(form, "Конец")).toContainText(localDateRu(ZONE, endedAt));
+});
+
 test("36. блок сессии открывает «Сессия» с её началом, концом, строкой задачи и «К задаче»; новое время конца видно в имени блока", async ({
   page,
 }) => {
@@ -137,12 +184,11 @@ test("36. блок сессии открывает «Сессия» с её на
   await sessionBlock(page, "Anki", "10:00–10:30").click();
 
   const form = dialog(page, "Сессия");
-  await expect(field(form, "Начало")).toHaveValue(localInput(ZONE, "10:00"));
-  await expect(field(form, "Конец")).toHaveValue(localInput(ZONE, "10:30"));
+  await expectPeriod(form, "10:00", "10:30");
   await expect(textOf(form, "Anki")).toBeVisible();
   await expect(link(form, "К задаче")).toBeVisible();
 
-  await field(form, "Конец").fill(localInput(ZONE, "10:20"));
+  await setPeriod(form, { end: "10:20" });
   await button(form, "Сохранить").click();
 
   await expect(form).toBeHidden();
@@ -171,8 +217,7 @@ test("37. «Заполнить пропуск» открывает «Новая 
 
   const form = await openNewSessionWith(page, "Заполнить пропуск 10:30–11:15");
 
-  await expect(field(form, "Начало")).toHaveValue(localInput(ZONE, "10:30"));
-  await expect(field(form, "Конец")).toHaveValue(localInput(ZONE, "11:15"));
+  await expectPeriod(form, "10:30", "11:15");
   await expect(button(form, "Задача: Бег")).toBeVisible();
 
   await button(form, "Сохранить").click();
@@ -271,7 +316,7 @@ test("STT-37. крестик скрывает один пропуск до из�
 
   await sessionBlock(page, "Anki", "11:15–11:45").click();
   const form = dialog(page, "Сессия");
-  await field(form, "Начало").fill(localInput(ZONE, "11:20"));
+  await setPeriod(form, { start: "11:20" });
   await button(form, "Сохранить").click();
 
   await expect(form).toBeHidden();
@@ -307,8 +352,7 @@ test("38. «Добавить вручную» и «Сессия» открыва
   for (const opener of ["Добавить вручную", "Сессия"]) {
     const form = await openNewSessionWith(page, opener);
 
-    await expect(field(form, "Начало")).toHaveValue("");
-    await expect(field(form, "Конец")).toHaveValue("");
+    await expect(textOf(periodField(form), "ЧЧ:ММ")).toHaveCount(2);
     await expect(textOf(form, "Задача")).toBeVisible();
     const picker = await openSessionTaskPicker(form);
     const tree = group(picker, "Проекты и задачи");
@@ -335,8 +379,7 @@ test("38. у пользователя, который ничего не запу
   const save = button(form, "Сохранить");
 
   await expect(button(form, "Задача: Выбери задачу")).toBeVisible();
-  await field(form, "Начало").fill(localInput(ZONE, "10:00"));
-  await field(form, "Конец").fill(localInput(ZONE, "10:40"));
+  await setPeriod(form, { start: "10:00", end: "10:40" });
   await expect(save).toBeDisabled();
 
   const picker = await openSessionTaskPicker(form);
@@ -372,7 +415,7 @@ test("STT-38. в панели диалога работает поиск с кл
   await expect(textOf(picker, "Таких задач нет")).toBeVisible();
   await expect(button(picker, "Создать «xyz»")).toHaveCount(0);
   await search.press("Tab");
-  await expect(field(form, "Начало")).toBeFocused();
+  await expect(periodField(form)).toBeFocused();
   await expect(picker).toBeHidden();
 
   await openSessionTaskPicker(form);
@@ -431,12 +474,8 @@ test("8. отмена поиска сохраняет задачу, Enter мен
   const previous = await addLocalSession(page, ZONE, run.id, { start: "09:00", end: "09:30" });
   await page.goto("/");
   const form = await openNewSessionWith(page, "Добавить вручную");
-  const fields = [
-    [field(form, "Начало"), localInput(ZONE, "10:00")],
-    [field(form, "Конец"), localInput(ZONE, "10:45")],
-    [field(form, "Заметка"), "Сверил итоги недели"],
-  ] as const;
-  for (const [input, value] of fields) await input.fill(value);
+  await setPeriod(form, { start: "10:00", end: "10:45" });
+  await field(form, "Заметка").fill("Сверил итоги недели");
 
   for (const action of ["Escape", "Заголовок", "Enter"]) {
     const picker = await openSessionTaskPicker(form);
@@ -451,7 +490,8 @@ test("8. отмена поиска сохраняет задачу, Enter мен
     const selected = button(form, action === "Enter" ? "Задача: Отчёт" : "Задача: Бег");
     await expect(selected).toBeVisible();
     if (action !== "Заголовок") await expect(selected).toBeFocused();
-    for (const [input, value] of fields) await expect(input).toHaveValue(value);
+    await expectPeriod(form, "10:00", "10:45");
+    await expect(field(form, "Заметка")).toHaveValue("Сверил итоги недели");
   }
   expect(await activeTimers(page)).toEqual([]);
   expect(await taskSessions(page, run.id)).toMatchObject([{ id: previous.id }]);
@@ -528,7 +568,7 @@ for (const [viewport, pickerWidth] of [
       await page.evaluate(() => document.fonts.ready);
       const taskField = button(form, "Задача: Выбери задачу");
       const taskFieldBox = await boxOf(taskField);
-      const controls = [form, field(form, "Начало"), field(form, "Конец"), field(form, "Заметка")];
+      const controls = [form, periodField(form), field(form, "Заметка")];
       const before = await Promise.all(
         controls.map(async (control) => ({ control, box: await boxOf(control) })),
       );
@@ -556,7 +596,7 @@ for (const [viewport, pickerWidth] of [
             const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
             return element.contains(hit);
           },
-          await boxOf(field(form, "Начало")),
+          await boxOf(periodField(form)),
         ),
       ).toBe(true);
       await expect.poll(() => listHeight(page)).toBeGreaterThan(0);

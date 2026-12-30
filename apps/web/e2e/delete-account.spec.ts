@@ -107,7 +107,7 @@ test("12. удаление аккаунта очищает локальный с
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: task.title,
     start: "09:00",
     end: "09:30",

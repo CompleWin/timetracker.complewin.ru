@@ -2,14 +2,23 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   addLocalSession,
   dayMonthRu,
+  localDateRu,
   localIso,
   loginInZone,
   shortDateRu,
   weekdayShortRu,
 } from "./helpers/afternoon.ts";
-import { addSession, createProject, createTask, setTimeZone, startTimer } from "./helpers/api.ts";
+import {
+  addSession,
+  createProject,
+  createTask,
+  setTimeZone,
+  startTimer,
+  taskSessions,
+} from "./helpers/api.ts";
 import { loginAs } from "./helpers/auth.ts";
 import { expectNoHorizontalScroll, PHONE_VIEWPORT } from "./helpers/layout.ts";
+import { expectPeriod, periodField, periodTime, setPeriod } from "./helpers/period.ts";
 import { boxOf, expectPx } from "./helpers/picker-size.ts";
 import { stopTimerButton } from "./helpers/picker.ts";
 import {
@@ -31,7 +40,6 @@ import {
 import {
   button,
   dialog,
-  field,
   group,
   heading,
   island,
@@ -69,8 +77,8 @@ function dayButton(page: Page, daysAgo: number): Locator {
   return button(week(page), dayName(daysAgo));
 }
 
-function yesterdayInput(time: string): string {
-  return localIso(ZONE, time, 1).slice(0, 16);
+function dateLabel(daysAgo: number): string {
+  return localDateRu(ZONE, localIso(ZONE, "12:00", daysAgo));
 }
 
 function timelineDate(page: Page, date: string): Locator {
@@ -335,7 +343,70 @@ test.describe("Прошлые дни", () => {
     });
   }
 
-  test("13. вчерашний пропуск с секундами в границах заполняется без правки времени", async ({
+  for (const opener of ["Добавить вручную", "Сессия"]) {
+    test(`1. «${opener}» подставляет вчерашний день для обеих границ даже после листания недели`, async ({
+      page,
+    }) => {
+      const task = await createTask(page, { title: "Чтение" });
+      await addLocalSession(page, ZONE, task.id, { start: "09:00", end: "09:45" });
+      await page.goto("/");
+      await selectYesterday(page);
+      await button(week(page), PREVIOUS_WEEK).click();
+      await button(page, opener).click();
+
+      const form = dialog(page, "Новая сессия");
+      const period = periodField(form);
+      await expect(button(form, "Задача: Чтение")).toBeVisible();
+      await expect(textOf(period, dateLabel(1))).toHaveCount(2);
+      await expect(textOf(period, "ЧЧ:ММ")).toHaveCount(2);
+      await expect(button(form, "Сохранить")).toBeDisabled();
+      await expect(button(form, "Готово")).toBeHidden();
+      await period.press("Enter");
+      for (const name of ["Начало", "Конец"] as const) {
+        await expect(periodTime(form, name)).toHaveValue("");
+        await expect(group(form, name)).toContainText(dateLabel(1));
+      }
+    });
+  }
+
+  test("9. после выбора конца на следующий день видны обе даты, а хронология остаётся на вчера", async ({
+    page,
+  }) => {
+    const task = await createTask(page, { title: "Чтение" });
+    await addLocalSession(page, ZONE, task.id, { start: "09:00", end: "09:45", daysAgo: 1 });
+    await page.goto("/");
+    await selectYesterday(page);
+    await button(page, "Сессия").click();
+    const form = dialog(page, "Новая сессия");
+    const period = periodField(form);
+    await period.press("Enter");
+    await periodTime(form, "Начало").fill("23:30");
+    await group(form, "Конец").getByRole("button").click();
+    if (dateLabel(0).slice(3) !== dateLabel(1).slice(3)) {
+      await button(form, "Следующий месяц").click();
+    }
+    await button(form, dayName(0)).click();
+    await periodTime(form, "Конец").fill("01:00");
+    await expect(textOf(form, "1 ч 30 мин")).toBeVisible();
+    await button(form, "Готово").click();
+    await expectPeriod(form, "23:30", "01:00");
+    await expect(textOf(period, dateLabel(1))).toBeVisible();
+    await expect(textOf(period, dateLabel(0))).toBeVisible();
+    await expect(textOf(form, "1 ч 30 мин")).toBeVisible();
+    await button(form, "Сохранить").click();
+
+    await expect(form).toBeHidden();
+    await expect(dayButton(page, 1)).toHaveAttribute("aria-pressed", "true");
+    await expect(timelineDate(page, dayName(1))).toBeVisible();
+    const startedAt = new Date(localIso(ZONE, "23:30", 1)).toISOString();
+    await expect
+      .poll(async () =>
+        (await taskSessions(page, task.id)).find((item) => item.startedAt === startedAt),
+      )
+      .toMatchObject({ startedAt, endedAt: new Date(localIso(ZONE, "01:00")).toISOString() });
+  });
+
+  test("3. вчерашний пропуск с секундами в границах заполняется без правки времени", async ({
     page,
   }) => {
     const task = await createTask(page, { title: "Anki" });
@@ -352,8 +423,12 @@ test.describe("Прошлые дни", () => {
     await fillGap.click();
 
     const form = dialog(page, "Новая сессия");
-    await expect(field(form, "Начало")).toHaveValue(yesterdayInput("10:30"));
-    await expect(field(form, "Конец")).toHaveValue(yesterdayInput("11:15"));
+    await expectPeriod(form, "10:30", "11:15");
+    await expect(textOf(periodField(form), dateLabel(1))).toHaveCount(2);
+    await periodField(form).press("Enter");
+    await expect(periodTime(form, "Начало")).toHaveValue("10:30");
+    await expect(periodTime(form, "Конец")).toHaveValue("11:15");
+    await button(form, "Готово").click();
     const save = page.waitForRequest(
       (request) =>
         request.method() === "POST" &&
@@ -377,7 +452,7 @@ test.describe("Прошлые дни", () => {
     await sessionBlock(page, "Anki", "10:00–10:30").click();
     const form = dialog(page, "Сессия");
     await expect(form).toBeVisible();
-    await field(form, "Конец").fill(yesterdayInput("10:20"));
+    await setPeriod(form, { end: "10:20" });
     await button(form, "Сохранить").click();
 
     await expect(form).toBeHidden();

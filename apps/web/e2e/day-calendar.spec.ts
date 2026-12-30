@@ -22,8 +22,8 @@ const REFRESH_INTERVAL_MS = 20_000;
 
 test.use({ timezoneId: ZONE.timezoneId });
 
-test.beforeEach(async ({ page }) => {
-  await loginInZone(page, ZONE);
+test.beforeEach(async ({ page, locale }) => {
+  await loginInZone(page, ZONE, { locale: locale === "en-US" ? "en" : "ru" });
 });
 
 function localDate(daysAgo = 0): Date {
@@ -104,7 +104,7 @@ test("3. из текущего месяца нельзя перейти в сл�
   }
 });
 
-test("4. выбор вчерашнего дня закрывает календарь, возвращает фокус и обновляет неделю, хронологию и сводку", async ({
+test("11. выбор вчерашнего дня закрывает календарь, возвращает фокус и обновляет неделю, хронологию и сводку", async ({
   page,
 }) => {
   const anki = await createTask(page, { title: "Anki" });
@@ -112,6 +112,9 @@ test("4. выбор вчерашнего дня закрывает календ�
   const calendar = await openCalendar(page);
   const yesterday = localDate(1);
 
+  await expect(group(calendar, "Начало")).toHaveCount(0);
+  await expect(group(calendar, "Конец")).toHaveCount(0);
+  await expect(button(page, "Готово")).toHaveCount(0);
   if (yesterday.getUTCMonth() !== localDate().getUTCMonth()) {
     await button(calendar, PREVIOUS_MONTH).click();
   }
@@ -125,6 +128,48 @@ test("4. выбор вчерашнего дня закрывает календ�
   await expect(weekDay(page, yesterday)).toHaveAttribute("aria-pressed", "true");
   await expect(sessionBlock(page, "Anki", "16:00–16:30")).toBeVisible();
   await expect(heading(page, `Сводка за ${dayMonthRu(ZONE, 1)}`)).toBeVisible();
+
+  await button(page, "Сегодня").click();
+  await expect(weekDay(page, localDate())).toHaveAttribute("aria-pressed", "true");
+  await expect(pickDay(page)).toBeVisible();
+  await expect(sessionBlock(page, "Anki", "16:00–16:30")).toBeHidden();
+  await expect(heading(page, "Сводка за сегодня")).toBeVisible();
+});
+
+test.describe("Английский календарь", () => {
+  test.use({ locale: "en-US" });
+
+  for (const viewport of [DESKTOP_VIEWPORT, PHONE_VIEWPORT]) {
+    test(`12. при ширине ${viewport.width} px английская неделя начинается с понедельника`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+      const today = localDate();
+      const date = new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+      }).format(today);
+      const month = new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
+        month: "long",
+        year: "numeric",
+      }).format(today);
+      await page.getByRole("button", { name: new RegExp(`.+${date}$`) }).click();
+      const calendar = page
+        .getByRole("region")
+        .filter({ has: textOf(page, month) })
+        .last();
+      await expect(button(calendar, date)).toHaveAttribute("aria-current", "date");
+      await expect(button(calendar, date)).toHaveAttribute("aria-pressed", "true");
+      const monday = await boxOf(calendar.getByRole("button", { name: /^Monday,/ }).first());
+      const sunday = await boxOf(calendar.getByRole("button", { name: /^Sunday,/ }).first());
+      expect(monday.x).toBeLessThan(sunday.x);
+      await expectNoHorizontalScroll(page);
+    });
+  }
 });
 
 test("5. можно выбрать 15-е число месяца двумя месяцами раньше", async ({ page }) => {
@@ -204,13 +249,13 @@ test("9. при ширине 390 px календарь виден целиком
 });
 
 test.describe("Календарь при фиксированном времени", () => {
-  test.use({ timezoneId: MOSCOW_TIME_ZONE, serviceWorkers: "block" });
+  test.use({ timezoneId: "UTC", serviceWorkers: "block" });
 
   test.afterEach(async ({ page }) => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  test("11. в полночь по Москве открытый октябрь и фокус на 15-м числе сохраняются", async ({
+  test("11. в полночь по Москве при системном UTC открытый октябрь и фокус на 15-м числе сохраняются", async ({
     page,
   }) => {
     const beforeMidnight = new Date("2026-11-30T20:59:50.000Z");

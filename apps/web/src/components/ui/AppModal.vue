@@ -43,38 +43,61 @@ function close(): void {
 <template>
   <dialog
     ref="dialog"
-    :aria-labelledby="titleId"
-    :class="[
-      size === undefined ? 'w-[460px]' : widths[size],
-      size !== 'conflict' &&
-        'my-auto max-w-[calc(100vw-32px)] rounded-island border border-line p-[18px] md:p-7',
-    ]"
-    class="mx-auto bg-surface-island text-fg shadow-modal backdrop:bg-overlay"
+    :aria-labelledby="$slots.panel ? undefined : titleId"
+    :aria-label="$slots.panel ? title : undefined"
+    :class="
+      $slots.panel
+        ? 'my-auto flex w-fit max-w-[calc(100vw-32px)] items-center gap-4 overflow-visible bg-transparent min-[1220px]:pl-[370px]'
+        : [
+            'bg-surface-island shadow-modal',
+            size === undefined ? 'w-[460px]' : widths[size],
+            size !== 'conflict' &&
+              'my-auto max-w-[calc(100vw-32px)] rounded-island border border-line p-[18px] md:p-7',
+          ]
+    "
+    class="mx-auto text-fg backdrop:bg-overlay"
+    @click.self="$slots.panel && close()"
     @cancel.prevent="close"
   >
-    <template v-if="size === 'conflict'">
-      <h2 :id="titleId" class="sr-only">{{ title }}</h2>
-      <div aria-hidden="true" class="mx-auto mb-1.5 h-1 w-9 rounded-full bg-fg/18 md:hidden" />
-      <slot name="header" />
-    </template>
-    <div v-else class="mb-5 flex items-start justify-between gap-2 md:gap-4">
-      <h2 :id="titleId" class="min-w-0 text-h3 wrap-anywhere">{{ title }}</h2>
-      <AppIconButton :label="t('dialog.close')" size="sm" :disabled="closeDisabled" @click="close">
-        <X
-          :size="17"
-          absolute-stroke-width
-          class="max-md:mt-[7px] max-md:self-start"
-          aria-hidden="true"
-        />
-      </AppIconButton>
-    </div>
-    <slot />
     <div
-      v-if="$slots.actions"
-      class="mt-6 flex flex-col-reverse gap-3 md:flex-row md:items-center md:justify-end"
+      :inert="!!$slots.panel"
+      :aria-hidden="$slots.panel ? true : undefined"
+      :class="
+        $slots.panel
+          ? 'hidden max-h-[calc(100dvh-32px)] w-[460px] overflow-auto rounded-island border border-line bg-surface-island p-7 shadow-modal min-[864px]:block'
+          : 'contents'
+      "
     >
-      <slot name="actions" />
+      <template v-if="size === 'conflict'">
+        <h2 :id="titleId" class="sr-only">{{ title }}</h2>
+        <div aria-hidden="true" class="mx-auto mb-1.5 h-1 w-9 rounded-full bg-fg/18 md:hidden" />
+        <slot name="header" />
+      </template>
+      <div v-else class="mb-5 flex items-start justify-between gap-2 md:gap-4">
+        <h2 :id="titleId" class="min-w-0 text-h3 wrap-anywhere">{{ title }}</h2>
+        <AppIconButton
+          :label="t('dialog.close')"
+          size="sm"
+          :disabled="closeDisabled"
+          @click="close"
+        >
+          <X
+            :size="17"
+            absolute-stroke-width
+            class="max-md:mt-[7px] max-md:self-start"
+            aria-hidden="true"
+          />
+        </AppIconButton>
+      </div>
+      <slot />
+      <div
+        v-if="$slots.actions"
+        class="mt-6 flex flex-col-reverse gap-3 md:flex-row md:items-center md:justify-end"
+      >
+        <slot name="actions" />
+      </div>
+      <p v-if="$slots.note" class="mt-3 text-meta text-fg-subtle"><slot name="note" /></p>
     </div>
-    <p v-if="$slots.note" class="mt-3 text-meta text-fg-subtle"><slot name="note" /></p>
+    <slot name="panel" />
   </dialog>
 </template>
