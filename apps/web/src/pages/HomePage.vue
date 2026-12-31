@@ -469,6 +469,7 @@ async function onTaskDeleted(id: string): Promise<void> {
     :task-picker="{ tasks, projects, todaySec: todaySecByTask }"
     :chosen-task-id="lastStartedTaskId"
     :range="dialog.range"
+    :initial-day="selectedDay.from"
     :known-sessions
     @close="dialog = null"
     @saved="onSaved"

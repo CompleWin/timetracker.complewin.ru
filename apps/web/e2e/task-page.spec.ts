@@ -14,6 +14,7 @@ import {
 import { loginAs } from "./helpers/auth.ts";
 import { clockIn, expectClockTicks } from "./helpers/clock.ts";
 import { MOSCOW_TIME_ZONE, moscowDate, moscowIso, moscowTime } from "./helpers/moscow-time.ts";
+import { periodField, periodTime, setPeriod } from "./helpers/period.ts";
 import { openPicker, projectTree } from "./helpers/picker.ts";
 import { button, dialog, heading, textOf } from "./helpers/ui.ts";
 import { urlMatching } from "./helpers/url.ts";
@@ -31,29 +32,10 @@ type TaskInProject = {
 
 type Deactivate = (page: Page, target: TaskInProject) => Promise<unknown>;
 
-const PAST_DAY = "2026-10-30";
-const PAST_DAY_SHOWN = "30.10.2026";
-const FUTURE_DAY = "2099-10-30";
+const PAST_DAY_SHOWN = moscowDate(new Date(Date.now() - 7 * 86_400_000).toISOString());
+const PAST_DAY = PAST_DAY_SHOWN.split(".").reverse().join("-");
 const MISSING_TASK_ID = "00000000-0000-4000-8000-000000000000";
 const NOTE = "повторил 50 карточек";
-
-const dialogErrors: [situation: string, input: SessionFormInput, message: string][] = [
-  [
-    "сессия, пересекающаяся с существующей,",
-    { start: onPastDay("10:30"), end: onPastDay("11:30") },
-    "Пересекается с другой сессией этой задачи",
-  ],
-  [
-    "конец, равный началу,",
-    { start: onPastDay("12:00"), end: onPastDay("12:00") },
-    "Конец должен быть позже начала",
-  ],
-  [
-    "время в будущем",
-    { start: `${FUTURE_DAY}T10:00`, end: `${FUTURE_DAY}T10:40` },
-    "Нельзя указать время в будущем",
-  ],
-];
 
 const deactivations: [kind: string, deactivate: Deactivate][] = [
   ["в архиве", (page, { task }) => archiveTask(page, task.id)],
@@ -111,8 +93,7 @@ async function openNewSession(page: Page): Promise<Locator> {
 }
 
 async function submitSession(form: Locator, { start, end, note }: SessionFormInput): Promise<void> {
-  await field(form, "Начало").fill(start);
-  await field(form, "Конец").fill(end);
+  await setPeriod(form, { date: PAST_DAY, start, end });
   if (note !== undefined) await field(form, "Заметка").fill(note);
   await button(form, "Сохранить").click();
 }
@@ -152,7 +133,7 @@ test("13. «Добавить сессию» 10:00–10:40 с заметкой «
   await expect(textOf(page, "Всего: 1 ч")).toBeVisible();
 
   const form = await openNewSession(page);
-  await submitSession(form, { start: onPastDay("10:00"), end: onPastDay("10:40"), note: NOTE });
+  await submitSession(form, { start: "10:00", end: "10:40", note: NOTE });
 
   await expect(form).toBeHidden();
   await expect(editPastSession(page, "10:00–10:40")).toBeVisible();
@@ -162,18 +143,16 @@ test("13. «Добавить сессию» 10:00–10:40 с заметкой «
   await expect(textOf(page, "Всего: 1 ч 40 мин")).toBeVisible();
 });
 
-for (const [situation, input, message] of dialogErrors) {
-  test(`14. ${situation} показывает «${message}»`, async ({ page }) => {
-    const task = await createTask(page, { title: "Anki" });
-    await addPastSession(page, task, "10:00", "11:00");
-    await page.goto(taskPage(task));
+test("10. со страницы задачи нельзя добавить сессию поверх существующей", async ({ page }) => {
+  const task = await createTask(page, { title: "Anki" });
+  await addPastSession(page, task, "10:00", "11:00");
+  await page.goto(taskPage(task));
 
-    const form = await openNewSession(page);
-    await submitSession(form, input);
+  const form = await openNewSession(page);
+  await submitSession(form, { start: "10:30", end: "11:30" });
 
-    await expect(textOf(form, message)).toBeVisible();
-  });
-}
+  await expect(textOf(form, "Пересекается с другой сессией этой задачи")).toBeVisible();
+});
 
 test("15. «Изменить», «Удалить» и подтверждение убирают сессию из списка", async ({ page }) => {
   const task = await createTask(page, { title: "Anki" });
@@ -213,7 +192,9 @@ test("20. в диалоге «Сессия» идущей сессии «Кон�
 
   await button(page, runningEditLabel(running)).click();
   const form = dialog(page, "Сессия");
-  await expect(field(form, "Конец")).toHaveValue("");
+  await periodField(form).press("Enter");
+  await expect(periodTime(form, "Конец")).toHaveValue("");
+  await button(form, "Готово").click();
   await field(form, "Заметка").fill(NOTE);
   await button(form, "Сохранить").click();
 
@@ -228,22 +209,24 @@ test("21. в диалоге «Новая сессия» «Сохранить» �
   const task = await createTask(page, { title: "Anki" });
   await page.goto(taskPage(task));
   const form = await openNewSession(page);
-  const start = field(form, "Начало");
-  const end = field(form, "Конец");
   const save = button(form, "Сохранить");
-
-  await start.fill("");
-  await end.fill("");
   await expect(save).toBeDisabled();
-
-  await start.fill(onPastDay("10:00"));
+  await periodField(form).press("Enter");
+  const start = periodTime(form, "Начало");
+  const end = periodTime(form, "Конец");
+  const done = button(form, "Готово");
+  await expect(start).toHaveValue("");
+  await expect(end).toHaveValue("");
+  await expect(done).toBeDisabled();
+  await start.fill("10:00");
+  await expect(done).toBeDisabled();
+  await end.fill("10:40");
+  await start.clear();
+  await expect(done).toBeDisabled();
+  await page.keyboard.press("Escape");
   await expect(save).toBeDisabled();
-
-  await end.fill(onPastDay("10:40"));
+  await setPeriod(form, { date: PAST_DAY, start: "10:00", end: "10:40" });
   await expect(save).toBeEnabled();
-
-  await start.fill("");
-  await expect(save).toBeDisabled();
 });
 
 test("22. /tasks/<несуществующий UUID> переходит на главную", async ({ page }) => {

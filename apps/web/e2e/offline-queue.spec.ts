@@ -1,9 +1,9 @@
 import { expect, test as base, type Page } from "@playwright/test";
+import { expectPeriod, periodField, periodTime, setPeriod } from "./helpers/period.ts";
 import {
   addLocalSession,
   afternoonZone,
   localDateRu,
-  localInput,
   localIso,
   loginInZone,
 } from "./helpers/afternoon.ts";
@@ -224,7 +224,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     await expect(textOf(summary, "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: anki.title,
       start: "09:00",
       end: "09:30",
@@ -238,8 +238,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     await sessionBlock(page, anki.title, "09:00–09:30").click();
     const editForm = dialog(page, "Сессия");
     await expect(field(editForm, "Заметка")).toHaveValue("Черновик");
-    await field(editForm, "Начало").fill(localInput(ZONE, "09:05"));
-    await field(editForm, "Конец").fill(localInput(ZONE, "09:45"));
+    await setPeriod(editForm, { start: "09:05", end: "09:45" });
     await field(editForm, "Заметка").fill("Готово");
     await button(editForm, "Сохранить").click();
     await expect(editForm).toBeHidden();
@@ -280,8 +279,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     await context.setOffline(true);
     await button(page, "Добавить сессию").click();
     const createForm = dialog(page, "Новая сессия");
-    await field(createForm, "Начало").fill(localInput(ZONE, "09:00"));
-    await field(createForm, "Конец").fill(localInput(ZONE, "09:30"));
+    await setPeriod(createForm, { start: "09:00", end: "09:30" });
     await field(createForm, "Заметка").fill("Черновик");
     await button(createForm, "Сохранить").click();
     await expect(createForm).toBeHidden();
@@ -294,8 +292,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
 
     await initialRow.click();
     const editForm = dialog(page, "Сессия");
-    await field(editForm, "Начало").fill(localInput(ZONE, "09:05"));
-    await field(editForm, "Конец").fill(localInput(ZONE, "09:45"));
+    await setPeriod(editForm, { start: "09:05", end: "09:45" });
     await field(editForm, "Заметка").fill("Готово");
     await button(editForm, "Сохранить").click();
     await expect(editForm).toBeHidden();
@@ -384,7 +381,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     const form = dialog(page, "Сессия");
     await expect(field(form, "Заметка")).toHaveValue("Старая заметка");
     await field(form, "Заметка").fill("");
-    await field(form, "Конец").fill(localInput(ZONE, "10:25"));
+    await setPeriod(form, { end: "10:25" });
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
 
@@ -437,7 +434,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
       const form = dialog(page, "Сессия");
       await expect(field(form, "Заметка")).toHaveValue("Черновик");
       await field(form, "Заметка").fill("");
-      await field(form, "Конец").fill(localInput(ZONE, "10:25"));
+      await setPeriod(form, { end: "10:25" });
       await button(form, "Сохранить").click();
       await expect(form).toBeHidden();
 
@@ -474,16 +471,16 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     await button(page, "Добавить вручную").click();
     const form = dialog(page, "Новая сессия");
     await selectTaskInSessionDialog(form, anki.title);
-    await field(form, "Начало").fill(localInput(ZONE, "12:00"));
-    await field(form, "Конец").fill(localInput(ZONE, "11:30"));
-    await button(form, "Сохранить").click();
-
+    await periodField(form).press("Enter");
+    await periodTime(form, "Начало").fill("12:00");
+    await periodTime(form, "Конец").fill("11:30");
+    await expect(button(form, "Готово")).toBeDisabled();
     await expect(textOf(form, "Конец должен быть позже начала")).toBeVisible();
     await expect(form).toBeVisible();
     await expectQueueBanner(page, STATUS_OFFLINE_EMPTY);
 
-    await field(form, "Начало").fill(localInput(ZONE, "10:30"));
-    await field(form, "Конец").fill(localInput(ZONE, "11:30"));
+    await periodTime(form, "Начало").fill("10:30");
+    await button(form, "Готово").click();
     await button(form, "Сохранить").click();
 
     await expect(textOf(form, "Пересекается с другой сессией этой задачи")).toBeVisible();
@@ -512,8 +509,7 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
     await button(page, "Добавить вручную").click();
     const createForm = dialog(page, "Новая сессия");
     await selectTaskInSessionDialog(createForm, anki.title);
-    await field(createForm, "Начало").fill(localInput(ZONE, "09:00"));
-    await field(createForm, "Конец").fill(localInput(ZONE, "09:30"));
+    await setPeriod(createForm, { start: "09:00", end: "09:30" });
     await field(createForm, "Заметка").fill("Не записалось");
 
     await failIndexedDbWrites(page);
@@ -522,10 +518,8 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
 
       await expect(createForm).toBeVisible();
       await expect(createForm.getByRole("alert")).toContainText(STORAGE_ERROR);
-      await expect(field(createForm, "Начало")).toHaveValue(localInput(ZONE, "09:00"));
-      await expect(field(createForm, "Начало")).toBeEnabled();
-      await expect(field(createForm, "Конец")).toHaveValue(localInput(ZONE, "09:30"));
-      await expect(field(createForm, "Конец")).toBeEnabled();
+      await expectPeriod(createForm, "09:00", "09:30");
+      await expect(periodField(createForm)).toBeEnabled();
       await expect(field(createForm, "Заметка")).toHaveValue("Не записалось");
       await expect(field(createForm, "Заметка")).toBeEnabled();
       await expect(textOf(createForm, "Сохранено")).toHaveCount(0);
@@ -537,14 +531,14 @@ test.describe("Офлайн-таймеры и ручной ввод", () => {
 
       await sessionBlock(page, anki.title, "10:00–11:00").click();
       const editForm = dialog(page, "Сессия");
-      await field(editForm, "Конец").fill(localInput(ZONE, "10:45"));
+      await setPeriod(editForm, { end: "10:45" });
       await field(editForm, "Заметка").fill("Правка не сохранилась");
       await button(editForm, "Сохранить").click();
 
       await expect(editForm).toBeVisible();
       await expect(editForm.getByRole("alert")).toContainText(STORAGE_ERROR);
-      await expect(field(editForm, "Конец")).toHaveValue(localInput(ZONE, "10:45"));
-      await expect(field(editForm, "Конец")).toBeEnabled();
+      await expectPeriod(editForm, "10:00", "10:45");
+      await expect(periodField(editForm)).toBeEnabled();
       await expect(field(editForm, "Заметка")).toHaveValue("Правка не сохранилась");
       await expect(field(editForm, "Заметка")).toBeEnabled();
       await expect(textOf(editForm, "Сохранено")).toHaveCount(0);

@@ -1,4 +1,5 @@
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { setPeriod } from "./helpers/period.ts";
 import {
   addLocalSession,
   afternoonZone,
@@ -90,7 +91,7 @@ test("14. объединение с идущей сессией в журнал�
   await expectPickerTasksLoaded(page, anki.title);
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: anki.title,
     start: "09:00",
     end: "09:30",
@@ -220,13 +221,13 @@ test("14. сравнение доступно без сети, ручная пр
   await expect(textOf(summary, "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: anki.title,
     start: "09:00",
     end: "09:30",
     note: localNote,
   });
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: run.title,
     start: "10:00",
     end: "10:20",
@@ -337,7 +338,7 @@ for (const archivedProject of [false, true]) {
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: run.title,
       start: "08:00",
       end: "08:40",
@@ -396,7 +397,7 @@ test("15. переключение шагов, повторный отказ и 
   await expect(sessionBlock(page, run.title, "08:00–08:30")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: anki.title,
     start: "09:00",
     end: "09:30",
@@ -408,7 +409,7 @@ test("15. переключение шагов, повторный отказ и 
   await button(dependentEdit, "Сохранить").click();
   await expect(dependentEdit).toBeHidden();
 
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: run.title,
     start: "10:00",
     end: "10:30",
@@ -495,7 +496,7 @@ test("14, 15. при ширине 390 px нижний лист и ручная �
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: anki.title,
     start: "09:00",
     end: "09:30",
@@ -582,8 +583,10 @@ test("14, 15. при locale en плашка и диалог неотправле
   const taskPicker = manualDialog.getByRole("region", { name: "Task picker", exact: true });
   await field(taskPicker, "Search tasks").fill(study.title);
   await button(taskPicker, `Choose task: ${study.title}`).click();
-  await field(manualDialog, "Start").fill(localInput(ZONE, "09:00"));
-  await field(manualDialog, "End").fill(localInput(ZONE, "09:30"));
+  await manualDialog.getByRole("button", { name: /^Date and time/ }).press("Enter");
+  await manualDialog.getByRole("textbox", { name: "Start", exact: true }).fill("09:00");
+  await manualDialog.getByRole("textbox", { name: "End", exact: true }).fill("09:30");
+  await button(manualDialog, "Done").click();
   await field(manualDialog, "Note").fill("Device plan");
   await button(manualDialog, "Save").click();
   await expect(manualDialog).toBeHidden();
@@ -671,7 +674,7 @@ for (const [choice, action, expectedStart, expectedEnd, note] of [
       await expectPickerTasksLoaded(page, task.title);
       await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
       await context.setOffline(true);
-      await addManualSessionOnHome(page, ZONE, {
+      await addManualSessionOnHome(page, {
         taskTitle: task.title,
         start: "09:00",
         end: "09:30",
@@ -732,7 +735,7 @@ test("14. правка существующей сессии заменяет к
   await context.setOffline(true);
   await block.click();
   const form = dialog(page, "Сессия");
-  await field(form, "Конец").fill(localInput(ZONE, "09:30"));
+  await setPeriod(form, { end: "09:30" });
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
   const conflict = await addLocalSession(secondDevice, ZONE, task.id, {
@@ -778,7 +781,7 @@ test("14. конфликт правки показывает актуальны�
   await context.setOffline(true);
   await block.click();
   const form = dialog(page, "Сессия");
-  await field(form, "Начало").fill(localInput(ZONE, "09:10"));
+  await setPeriod(form, { start: "09:10" });
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
 
@@ -827,7 +830,7 @@ test("14. при остановке таймера на другом устро�
   await context.setOffline(true);
   await block.click();
   const form = dialog(page, "Сессия");
-  await field(form, "Начало").fill(localInput(ZONE, "09:20"));
+  await setPeriod(form, { start: "09:20" });
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
 
@@ -873,7 +876,7 @@ test("14. повторная правка времени без сети пос�
   await context.setOffline(true);
   await block.click();
   const form = dialog(page, "Сессия");
-  await field(form, "Конец").fill(localInput(ZONE, "09:30"));
+  await setPeriod(form, { end: "09:30" });
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
 
@@ -891,7 +894,7 @@ test("14. повторная правка времени без сети пос�
 
   await sessionBlock(page, task.title, "08:00–09:45").click();
   const editAgain = dialog(page, "Сессия");
-  await field(editAgain, "Конец").fill(localInput(ZONE, "09:00"));
+  await setPeriod(editAgain, { end: "09:00" });
   await button(editAgain, "Сохранить").click();
   await expect(editAgain).toBeHidden();
 
@@ -929,7 +932,7 @@ test("14. ручная правка не блокируется устаревш
   await expect(pickerTrigger(page)).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: task.title,
     start: "09:30",
     end: "10:00",
@@ -980,7 +983,7 @@ test("14. при конфликте с сессией через полночь 
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: task.title,
     start: "00:05",
     end: "00:25",
@@ -1023,7 +1026,7 @@ test("14. ручная правка отклонённого edit без overlap
   await context.setOffline(true);
   await block.click();
   const form = dialog(page, "Сессия");
-  await field(form, "Начало").fill(localInput(ZONE, "09:20"));
+  await setPeriod(form, { start: "09:20" });
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
 
@@ -1079,7 +1082,7 @@ test("14. в ручной правке пересечения ввод Коне�
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: task.title,
     start: "09:00",
     end: "09:30",
@@ -1113,7 +1116,7 @@ test("14. при наличии отклонённой записи кнопка
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: anki.title,
     start: "09:00",
     end: "09:30",
@@ -1127,7 +1130,7 @@ test("14. при наличии отклонённой записи кнопка
   await expectQueueBanner(page, STATUS_FAILED);
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: run.title,
     start: "10:00",
     end: "10:20",
@@ -1234,7 +1237,7 @@ test("14. остановка локального старта до повтор
   await expect(stopTimerButton(runningNow(page), task.title)).toBeVisible();
   await page.getByRole("button", { name: new RegExp(`^Изменить сессию ${task.title}, `) }).click();
   const editStart = dialog(page, "Сессия");
-  await field(editStart, "Начало").fill(localInput(ZONE, "09:00"));
+  await setPeriod(editStart, { start: "09:00" });
   await button(editStart, "Сохранить").click();
   await expect(editStart).toBeHidden();
 
@@ -1272,7 +1275,7 @@ test("14. остановка локального старта до повтор
 
     await sessionBlock(page, task.title, "09:00–идёт").click();
     const finishForm = dialog(page, "Сессия");
-    await field(finishForm, "Конец").fill(localInput(ZONE, "09:10"));
+    await setPeriod(finishForm, { end: "09:10" });
     await button(finishForm, "Сохранить").click();
     await expect(finishForm).toBeHidden();
 
@@ -1316,7 +1319,7 @@ test("14. правка времени локальной сессии в отк�
   await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
   await context.setOffline(true);
-  await addManualSessionOnHome(page, ZONE, {
+  await addManualSessionOnHome(page, {
     taskTitle: task.title,
     start: "09:00",
     end: "09:30",
@@ -1336,7 +1339,7 @@ test("14. правка времени локальной сессии в отк�
   await context.setOffline(false);
   await expectQueueBanner(page, STATUS_FAILED);
 
-  await field(form, "Конец").fill(localInput(ZONE, "09:10"));
+  await setPeriod(form, { end: "09:10" });
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();
   await expectNoQueueBanner(page);

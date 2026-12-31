@@ -1,24 +1,15 @@
 <script setup lang="ts">
-import { ArrowUpRight } from "@lucide/vue";
+import { ArrowRight, ArrowUpRight, Calendar, ChevronDown } from "@lucide/vue";
 import {
   SESSION_NOTE_MAX_LENGTH,
-  toDateTimeLocal,
-  type MessageKey,
+  formatDate,
+  formatTime,
   type Project,
   type Session,
   type SessionFieldEditedAt,
   type Task,
 } from "@stt/shared";
-import {
-  computed,
-  nextTick,
-  reactive,
-  ref,
-  useId,
-  useTemplateRef,
-  watch,
-  type CSSProperties,
-} from "vue";
+import { computed, nextTick, ref, useId, useTemplateRef, watch, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
 import * as api from "../api.ts";
@@ -27,15 +18,17 @@ import { hasKnownOverlap } from "../offline/projection.ts";
 import { isLocalId, StorageWriteError } from "../offline/types.ts";
 import { serverNowMs } from "../server-clock.ts";
 import {
-  editedTime,
+  periodDuration,
+  type SessionPeriod,
   endsAfterStart,
   sessionChanges,
-  sessionForm,
   submitErrors,
   type EditedSession,
   type SessionFormErrors,
 } from "../session-form.ts";
 import { useOfflineStore } from "../stores/offline.ts";
+import { currentLocale } from "../i18n.ts";
+import SessionPeriodPanel, { type Boundary } from "./SessionPeriodPanel.vue";
 import TaskPicker from "./TaskPicker.vue";
 import AppButton from "./ui/AppButton.vue";
 import AppConfirmDialog from "./ui/AppConfirmDialog.vue";
@@ -63,6 +56,7 @@ const props = withDefaults(
     taskPicker?: TaskPickerData;
     chosenTaskId?: string | null;
     range?: SessionRange;
+    initialDay?: string;
     linkToTask?: boolean;
     knownSessions?: Session[];
   }>(),
@@ -72,6 +66,7 @@ const props = withDefaults(
     taskPicker: undefined,
     chosenTaskId: null,
     range: undefined,
+    initialDay: undefined,
     linkToTask: false,
     knownSessions: () => [],
   },
@@ -83,7 +78,17 @@ const offline = useOfflineStore();
 const formId = useId();
 const taskFieldId = useId();
 const pickerId = useId();
-const form = reactive(initialForm());
+const initialDay = props.initialDay ?? new Date(serverNowMs()).toISOString();
+const original = props.session ?? props.range;
+const period = ref<SessionPeriod>({
+  startedAt: original?.startedAt ?? null,
+  endedAt: original?.endedAt ?? null,
+});
+const note = ref(props.session?.note ?? "");
+const periodButton = useTemplateRef("periodButton");
+const periodId = useId();
+const boundary = ref<Boundary | null>(null);
+const duration = computed(() => periodDuration(period.value));
 const chosenTaskId = ref(props.chosenTaskId);
 const pickerOpen = ref(false);
 const pickerStyle = ref<CSSProperties>({});
@@ -112,14 +117,14 @@ const taskLabel = computed(() => {
 
 const canSave = computed(
   () =>
-    form.start !== "" &&
-    (form.end !== "" || isRunning) &&
+    period.value.startedAt !== null &&
+    (period.value.endedAt !== null || isRunning) &&
     targetTaskId.value !== undefined &&
     !saving.value,
 );
 
 const endNote = computed(() =>
-  isRunning && form.end === "" ? t("sessions.runningEndHint") : undefined,
+  isRunning && period.value.endedAt === null ? t("sessions.runningEndHint") : undefined,
 );
 
 watch(pickerOpen, (open, _, onCleanup) => {
@@ -198,19 +203,31 @@ function onTaskLabelClick(event: MouseEvent): void {
   void closePicker();
 }
 
-function initialForm() {
-  const filled = sessionForm(props.session, props.timeZone);
-  if (props.range === undefined) return filled;
-  return {
-    ...filled,
-    start: toDateTimeLocal(props.range.startedAt, props.timeZone),
-    end: toDateTimeLocal(props.range.endedAt, props.timeZone),
-  };
+function openPeriod(event: MouseEvent): void {
+  const field = periodButton.value?.getBoundingClientRect();
+  boundary.value =
+    event.detail && field && event.clientX > field.left + field.width / 2 ? "end" : "start";
+}
+
+async function closePeriod(value?: SessionPeriod): Promise<void> {
+  if (value) {
+    period.value = value;
+    errors.value = {};
+  }
+  boundary.value = null;
+  await nextTick();
+  periodButton.value?.focus();
+}
+
+function closeDialog(): void {
+  if (boundary.value) void closePeriod();
+  else emit("close");
 }
 
 async function save(): Promise<void> {
-  if (!canSave.value) return;
-  const edited = editedSession();
+  const { startedAt, endedAt } = period.value;
+  if (!canSave.value || !startedAt) return;
+  const edited = { startedAt, endedAt, note: note.value };
   if (!endsAfterStart(edited)) {
     errors.value = { endedAt: "sessions.error.endNotAfterStart" };
     return;
@@ -266,16 +283,6 @@ function validateOffline(edited: EditedSession): SessionFormErrors | null {
     return { form: "sessions.error.overlap" };
   }
   return null;
-}
-
-function editedSession(): EditedSession {
-  const original = props.session ?? props.range;
-  return {
-    startedAt: editedTime(form.start, original?.startedAt ?? null, props.timeZone),
-    endedAt:
-      form.end === "" ? null : editedTime(form.end, original?.endedAt ?? null, props.timeZone),
-    note: form.note,
-  };
 }
 
 function targetTaskInfo(): { id: string; title: string; projectId: string | null } | undefined {
@@ -373,10 +380,6 @@ async function remove(): Promise<void> {
   await api.deleteSession(props.session.id);
   emit("saved");
 }
-
-function message(key: MessageKey | undefined): string | undefined {
-  return key === undefined ? undefined : t(key);
-}
 </script>
 
 <template>
@@ -389,7 +392,7 @@ function message(key: MessageKey | undefined): string | undefined {
   />
   <AppModal
     :title="t(session ? 'sessions.edit' : 'sessions.new')"
-    @close="emit('close')"
+    @close="closeDialog"
     @click="closePickerOutside($event.target)"
     @keydown="closePickerOnEscape"
   >
@@ -419,7 +422,8 @@ function message(key: MessageKey | undefined): string | undefined {
           ]"
           @click="openPicker"
         >
-          <span class="min-w-0 truncate">{{ taskLabel }}</span>
+          <span class="min-w-0 flex-1 truncate">{{ taskLabel }}</span>
+          <ChevronDown :size="16" class="text-fg-subtle" aria-hidden="true" />
         </button>
         <TaskPicker
           v-if="pickerOpen"
@@ -446,21 +450,52 @@ function message(key: MessageKey | undefined): string | undefined {
           <ArrowUpRight :size="15" aria-hidden="true" />
         </RouterLink>
       </div>
+      <div>
+        <div class="mb-2 flex min-h-[26px] items-center justify-between">
+          <AppSectionLabel :id="periodId" as="label" :for="periodId + '-field'">{{
+            t("sessions.period")
+          }}</AppSectionLabel>
+          <span
+            v-if="duration"
+            class="rounded-full bg-primary-soft px-2.5 py-1 text-meta font-semibold text-primary-ink"
+            >{{ duration }}</span
+          >
+        </div>
+        <button
+          :id="periodId + '-field'"
+          ref="periodButton"
+          :aria-labelledby="periodId + ' ' + periodId + '-field'"
+          type="button"
+          :autofocus="!taskPicker"
+          :aria-expanded="!!boundary"
+          class="flex min-h-[78px] w-full cursor-pointer items-center justify-between rounded-field border px-3 text-fg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          :class="boundary ? 'border-primary ring-1 ring-inset ring-primary' : 'border-line-strong'"
+          @click="openPeriod"
+        >
+          <Calendar :size="18" aria-hidden="true" />
+          <template v-for="(iso, index) in [period.startedAt, period.endedAt]" :key="index">
+            <ArrowRight v-if="index" :size="16" aria-hidden="true" />
+            <span class="flex min-w-0 flex-1 flex-col items-center font-code">
+              <span class="sr-only">{{ t(index ? "sessions.end" : "sessions.start") }}</span>
+              <span class="text-title font-bold" :class="iso ? 'text-fg' : 'text-fg-faint'">{{
+                iso ? formatTime(iso, timeZone) : t("sessions.timePlaceholder")
+              }}</span>
+              <span class="text-small text-fg-muted">{{
+                !iso && isRunning && index
+                  ? t("sessions.running")
+                  : formatDate(iso ?? initialDay, timeZone, currentLocale())
+              }}</span>
+            </span>
+          </template>
+          <ChevronDown :size="16" aria-hidden="true" />
+        </button>
+        <AppFormError v-if="errors.startedAt || errors.endedAt">{{
+          t(errors.startedAt ?? errors.endedAt!)
+        }}</AppFormError>
+        <p v-if="endNote" class="mt-2 text-meta text-fg-subtle">{{ endNote }}</p>
+      </div>
       <AppField
-        v-model="form.start"
-        kind="datetime-local"
-        :label="t('sessions.start')"
-        :error="message(errors.startedAt)"
-      />
-      <AppField
-        v-model="form.end"
-        kind="datetime-local"
-        :label="t('sessions.end')"
-        :error="message(errors.endedAt)"
-        :note="endNote"
-      />
-      <AppField
-        v-model="form.note"
+        v-model="note"
         kind="textarea"
         :label="t('sessions.note')"
         :placeholder="t('sessions.notePlaceholder')"
@@ -468,6 +503,17 @@ function message(key: MessageKey | undefined): string | undefined {
       />
       <AppFormError v-if="errors.form" placement="form">{{ t(errors.form) }}</AppFormError>
     </form>
+    <template v-if="boundary" #panel>
+      <SessionPeriodPanel
+        :period
+        :initial-day
+        :initial-boundary="boundary"
+        :running="isRunning"
+        :time-zone
+        @close="closePeriod()"
+        @apply="closePeriod"
+      />
+    </template>
     <template #actions>
       <AppButton
         v-if="session && !isLocalId(session.id)"

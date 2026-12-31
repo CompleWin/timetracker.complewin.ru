@@ -1,10 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addLocalSession, localInput, loginInZone } from "./helpers/afternoon.ts";
+import { expectPeriod } from "./helpers/period.ts";
+import { addLocalSession, loginInZone } from "./helpers/afternoon.ts";
 import { createProject, createTask } from "./helpers/api.ts";
 import { PHONE_VIEWPORT } from "./helpers/layout.ts";
 import { boxOf, expectPx, widthOf } from "./helpers/picker-size.ts";
 import { sessionBlock, timeScale, zoneAtHour } from "./helpers/timeline.ts";
-import { button, dialog, field, island, textOf } from "./helpers/ui.ts";
+import { button, dialog, island, textOf } from "./helpers/ui.ts";
 
 type Session = { title: string; start: string; end: string; projectId?: string };
 type Box = Awaited<ReturnType<typeof boxOf>>;
@@ -59,8 +60,7 @@ async function expectOpensSession(page: Page, session: Session): Promise<void> {
 
   const form = dialog(page, "Сессия");
   await expect(textOf(form, session.title)).toBeVisible();
-  await expect(field(form, "Начало")).toHaveValue(localInput(ZONE, session.start));
-  await expect(field(form, "Конец")).toHaveValue(localInput(ZONE, session.end));
+  await expectPeriod(form, session.start, session.end);
   await button(form, "Закрыть").click();
   await expect(form).toBeHidden();
 }

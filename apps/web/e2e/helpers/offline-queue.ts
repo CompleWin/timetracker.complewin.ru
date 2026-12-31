@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { localInput, type AfternoonZone } from "./afternoon.ts";
+import { setPeriod } from "./period.ts";
 import type { Session, Task } from "./api.ts";
 import {
   expectPickerClosed,
@@ -160,15 +160,13 @@ export async function selectTaskInSessionDialog(form: Locator, taskTitle: string
 
 export async function addManualSessionOnHome(
   page: Page,
-  zone: AfternoonZone,
   values: ManualSessionFormValues,
 ): Promise<void> {
   await button(page, "Добавить вручную").click();
   const form = dialog(page, "Новая сессия");
   await expect(form).toBeVisible();
   await selectTaskInSessionDialog(form, values.taskTitle);
-  await field(form, "Начало").fill(localInput(zone, values.start));
-  await field(form, "Конец").fill(localInput(zone, values.end));
+  await setPeriod(form, values);
   if (values.note !== undefined) await field(form, "Заметка").fill(values.note);
   await button(form, "Сохранить").click();
   await expect(form).toBeHidden();

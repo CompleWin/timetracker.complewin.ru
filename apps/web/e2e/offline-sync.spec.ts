@@ -1,9 +1,9 @@
 import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
+import { setPeriod } from "./helpers/period.ts";
 import {
   addLocalSession,
   afternoonZone,
   localDateRu,
-  localInput,
   localIso,
   localTime,
   loginInZone,
@@ -149,7 +149,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await context.setOffline(true);
     await block.click();
     const form = dialog(page, "Сессия");
-    await field(form, "Начало").fill(localInput(ZONE, "09:00"));
+    await setPeriod(form, { start: "09:00" });
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
     await addLocalSession(secondDevice, ZONE, task.id, { start: "09:15", end: "09:45" });
@@ -204,7 +204,7 @@ test.describe("Разрешение конфликтов с двух устро�
       await route.fulfill({ response });
     });
     try {
-      await addManualSessionOnHome(page, ZONE, {
+      await addManualSessionOnHome(page, {
         taskTitle: task.title,
         start: "09:00",
         end: "09:59",
@@ -330,7 +330,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await context.setOffline(true);
     await savedBlock.click();
     const form = dialog(page, "Сессия");
-    await field(form, "Начало").fill(localInput(ZONE, "09:55"));
+    await setPeriod(form, { start: "09:55" });
     await field(form, "Заметка").fill("План");
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
@@ -370,7 +370,7 @@ test.describe("Разрешение конфликтов с двух устро�
 
     await savedBlock.click();
     const form = dialog(page, "Сессия");
-    await field(form, "Начало").fill(localInput(ZONE, "09:55"));
+    await setPeriod(form, { start: "09:55" });
     await field(form, "Заметка").fill("План");
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
@@ -420,7 +420,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await page.reload();
     await page.getByRole("button", { name: /^Изменить сессию Anki, 10:00–/ }).click();
     const form = dialog(page, "Сессия");
-    await field(form, "Конец").fill(localInput(ZONE, "10:18"));
+    await setPeriod(form, { end: "10:18" });
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
 
@@ -446,7 +446,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await context.setOffline(true);
     await originalBlock.click();
     const form = dialog(page, "Сессия");
-    await field(form, "Начало").fill(localInput(ZONE, "09:15"));
+    await setPeriod(form, { start: "09:15" });
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
     await expect(sessionBlock(page, anki.title, "09:15–идёт")).toBeVisible();
@@ -505,7 +505,7 @@ test.describe("Разрешение конфликтов с двух устро�
     await expect(noteButton).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: anki.title,
       start: "09:00",
       end: "09:59",
@@ -592,7 +592,7 @@ test.describe("Повторное открытие под service worker", () =>
 
     await context.setOffline(true);
     await startFromPicker(page, anki.title);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: run.title,
       start: "09:00",
       end: "09:30",
@@ -654,7 +654,7 @@ test.describe("Повторное открытие под service worker", () =>
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: anki.title,
       start: "09:00",
       end: "09:30",
@@ -745,7 +745,7 @@ test.describe("Повторное открытие под service worker", () =>
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: anki.title,
       start: "09:00",
       end: "09:30",
@@ -767,7 +767,7 @@ test.describe("Повторное открытие под service worker", () =>
     await sessionBlock(reopened, anki.title, "09:00–09:30").click();
     const form = dialog(reopened, "Сессия");
     await expect(field(form, "Заметка")).toHaveValue("Ручной ввод");
-    await field(form, "Конец").fill(localInput(ZONE, "09:45"));
+    await setPeriod(form, { end: "09:45" });
     await field(form, "Заметка").fill("Правка подтверждена");
     await button(form, "Сохранить").click();
     await expect(form).toBeHidden();
@@ -930,7 +930,7 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await expect(button(secondTab, "Добавить вручную")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: anki.title,
       start: "09:00",
       end: "09:30",
@@ -997,7 +997,7 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: anki.title,
       start: "09:00",
       end: "09:30",
@@ -1188,7 +1188,7 @@ test.describe("Повторы, потеря ответа и изоляция а�
     await expect(textOf(island(page, "Сводка за сегодня"), "0 сессий")).toBeVisible();
 
     await context.setOffline(true);
-    await addManualSessionOnHome(page, ZONE, {
+    await addManualSessionOnHome(page, {
       taskTitle: task.title,
       start: "09:00",
       end: "09:30",
