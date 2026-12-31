@@ -12,6 +12,8 @@ import AppFormError from "./ui/AppFormError.vue";
 import AppIconButton from "./ui/AppIconButton.vue";
 
 export type Boundary = "start" | "end";
+type DraftTime = { date: string; time: string; nowIso?: string };
+
 const props = defineProps<{
   period: SessionPeriod;
   initialDay: string;
@@ -68,17 +70,17 @@ function localDate(iso: string): string {
   return toDateTimeLocal(iso, props.timeZone).slice(0, 10);
 }
 
-function split(iso: string | null, fallback = "") {
+function split(iso: string | null, fallback = ""): DraftTime {
   if (!iso) return { date: fallback, time: "" };
   const local = toDateTimeLocal(iso, props.timeZone);
   return { date: local.slice(0, 10), time: local.slice(11) };
 }
 
 function timestamp(key: Boundary, original: string | null): string | null {
-  const { date, time } = draft[key];
+  const { date, time, nowIso } = draft[key];
   if (!date || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
   const value = `${date}T${time}`;
-  const iso = editedTime(value, original, props.timeZone);
+  const iso = editedTime(value, nowIso ?? original, props.timeZone);
   return toDateTimeLocal(iso, props.timeZone) === value ? iso : null;
 }
 
@@ -107,18 +109,23 @@ function inputTime(key: Boundary, event: Event): void {
     .replace(/^(\d{2})(\d)/, "$1:$2")
     .slice(0, 5);
   if (value !== input.value) input.value = value;
+  delete draft[key].nowIso;
   draft[key].time = value;
   if (value && !draft[key].date) draft[key].date = draft.start.date;
-  if (!value && key === "end" && props.running) draft.end.date = "";
 }
 
-function setTime(ms: number): void {
-  draft[active.value] = split(new Date(ms).toISOString());
+function setNow(): void {
+  now.value = serverNowMs();
+  const iso = new Date(now.value).toISOString();
+  draft[active.value] = { ...split(iso), nowIso: iso };
   activate(active.value);
 }
 
 function step(minutes: number): void {
-  if (activeTime.value) setTime(Date.parse(activeTime.value) + minutes * 60_000);
+  if (!activeTime.value) return;
+  const ms = Date.parse(activeTime.value) + minutes * 60_000;
+  draft[active.value] = split(new Date(ms).toISOString());
+  activate(active.value);
 }
 </script>
 
@@ -209,7 +216,7 @@ function step(minutes: number): void {
         @click="step(-5)"
         >{{ t("sessions.minusFive") }}</AppButton
       >
-      <AppButton variant="quiet-accent" size="sm" @click="setTime(serverNowMs())"
+      <AppButton variant="quiet-accent" size="sm" @click="setNow"
         ><Clock :size="15" aria-hidden="true" />{{ t("sessions.now") }}</AppButton
       >
       <AppButton
