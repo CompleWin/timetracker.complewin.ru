@@ -513,8 +513,7 @@ describe("offline review findings", () => {
       [withTask(serverSession)],
       [pendingCreate],
       new Map([[TASK_ANKI.id, serverTask]]),
-      Date.parse(iso("00:00")),
-      Date.parse("2026-01-16T00:00:00.000Z"),
+      { from: iso("00:00"), to: "2026-01-16T00:00:00.000Z" },
       nowMs,
     );
 

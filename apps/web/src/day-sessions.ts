@@ -15,6 +15,8 @@ export type ProjectShare = {
   seconds: number;
 };
 
+export type SessionSegment<Item extends Session> = Item & { original: Item };
+
 export type SessionDay<Item extends Session> = {
   key: string;
   startedAt: string;
@@ -31,8 +33,27 @@ export function liveDurationSec(session: Session, nowMs: number): number {
   return session.endedAt === null ? elapsedSec(session.startedAt, nowMs) : session.durationSec;
 }
 
-export function startedIn<Item extends Session>(range: DayRange, sessions: Item[]): Item[] {
-  return sessions.filter((session) => isWithin(session.startedAt, range));
+export function overlapsPeriod(session: Session, range: DayRange): boolean {
+  return session.startedAt < range.to && (session.endedAt === null || session.endedAt > range.from);
+}
+
+export function sessionsForDay<Item extends Session>(
+  day: DayRange,
+  sessions: Item[],
+  nowMs: number,
+): SessionSegment<Item>[] {
+  const now = new Date(nowMs).toISOString();
+  const result: SessionSegment<Item>[] = [];
+  for (const original of sessions) {
+    if (!overlapsPeriod(original, day)) continue;
+    const startedAt = original.startedAt < day.from ? day.from : original.startedAt;
+    const end = original.endedAt ?? now;
+    const endedAt = end >= day.to ? day.to : original.endedAt;
+    if ((endedAt ?? now) <= startedAt) continue;
+    const durationSec = elapsedSec(startedAt, endedAt === null ? nowMs : Date.parse(endedAt));
+    result.push({ ...original, original, startedAt, endedAt, durationSec });
+  }
+  return result;
 }
 
 export function groupByDay<Item extends Session>(

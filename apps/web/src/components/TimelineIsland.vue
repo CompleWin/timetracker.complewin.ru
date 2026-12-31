@@ -14,7 +14,7 @@ import {
 import { computed, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { isOnline } from "../connection.ts";
-import { timelineItems } from "../day-sessions.ts";
+import { timelineItems, type SessionSegment } from "../day-sessions.ts";
 import { currentLocale } from "../i18n.ts";
 import { HOUR_MS, timelineHours } from "../timeline-scale.ts";
 import type { SessionRange } from "./SessionDialog.vue";
@@ -27,7 +27,7 @@ import AppIsland from "./ui/AppIsland.vue";
 import AppSkeleton from "./ui/AppSkeleton.vue";
 
 type PlacedSession = {
-  session: SessionWithTask;
+  session: SessionSegment<SessionWithTask>;
   style: Record<string, string>;
   heightPx: number;
   startMs: number;
@@ -52,7 +52,7 @@ const SCALE_LABEL_WIDTH = "56px";
 const NOW_WINDOW_SHARE = 2 / 3;
 
 const props = defineProps<{
-  sessions: SessionWithTask[];
+  sessions: SessionSegment<SessionWithTask>[];
   day: DayRange;
   today: DayRange;
   dayStatus: "loading" | "error" | "ready";
@@ -273,7 +273,7 @@ function placeGap(gap: TimelineGap): PlacedGap | undefined {
           :height-px="placed.heightPx"
           :now
           :time-zone
-          @edit="emit('edit', placed.session)"
+          @edit="emit('edit', placed.session.original)"
         />
         <div
           v-if="isToday"

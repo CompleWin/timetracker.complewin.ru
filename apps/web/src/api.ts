@@ -258,8 +258,9 @@ export async function fetchPeriodSessions(
   to: string,
   taskId?: string,
 ): Promise<SessionWithTask[]> {
-  const query: Record<string, string> = taskId === undefined ? { from, to } : { from, to, taskId };
-  const path = `/api/sessions?${new URLSearchParams(query)}`;
+  const query = new URLSearchParams({ from, to, overlap: "true" });
+  if (taskId !== undefined) query.set("taskId", taskId);
+  const path = `/api/sessions?${query}`;
   return sessionsWithTaskResponse.parse(await request("GET", path)).sessions;
 }
 

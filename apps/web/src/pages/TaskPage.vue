@@ -25,7 +25,7 @@ import AppFormError from "../components/ui/AppFormError.vue";
 import AppIsland from "../components/ui/AppIsland.vue";
 import AppSkeleton from "../components/ui/AppSkeleton.vue";
 import { isOnline } from "../connection.ts";
-import { startedIn } from "../day-sessions.ts";
+import { sessionsForDay } from "../day-sessions.ts";
 import {
   projectActiveSessions,
   projectPeriodSessions,
@@ -82,15 +82,15 @@ const task = computed(() =>
 const periodSessions = computed(() => {
   if (serverData.value === null) return [];
   const period = days.value;
-  const fromMs = Date.parse(period[0]?.from ?? new Date(now.value).toISOString());
-  const toMs = Date.parse(period[period.length - 1]?.to ?? new Date(now.value).toISOString());
+  const from = period[0]?.from;
+  const to = period.at(-1)?.to;
+  if (!from || !to) return [];
   const tasksMap = new Map([[serverData.value.task.id, serverData.value.task]]);
   return projectPeriodSessions(
     serverData.value.periodSessions,
     offline.records,
     tasksMap,
-    fromMs,
-    toMs,
+    { from, to },
     now.value,
     props.id,
   );
@@ -105,7 +105,7 @@ const running = computed(() =>
 );
 const todaySessions = computed(() => {
   const today = days.value.at(-1);
-  return today === undefined ? [] : startedIn(today, periodSessions.value);
+  return today === undefined ? [] : sessionsForDay(today, periodSessions.value, now.value);
 });
 
 const sessionTask = computed(() =>

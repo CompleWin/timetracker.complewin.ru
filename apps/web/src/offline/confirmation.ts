@@ -1,11 +1,13 @@
 import {
   shiftDay,
+  type DayRange,
   type Project,
   type Session,
   type SessionChange,
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
+import { overlapsPeriod } from "../day-sessions.ts";
 import type { HomeDaySnapshot, QueueRecord, TaskDetailSnapshot, UserSnapshot } from "./types.ts";
 
 export type ConfirmedRecord = {
@@ -119,9 +121,8 @@ export function refreshTaskDetailsFromDay(
     }
     map.set(row.id, row);
   }
-  const inCoveredRange = (startedAt: string) =>
-    (startedAt >= lastDay.from && startedAt < lastDay.to) ||
-    (startedAt >= today.from && startedAt < today.to);
+  const inCoveredRange = (row: Session) =>
+    overlapsPeriod(row, lastDay) || overlapsPeriod(row, today);
 
   const next: Record<string, TaskDetailSnapshot> = {};
   for (const [taskId, detail] of entries) {
@@ -131,13 +132,11 @@ export function refreshTaskDetailsFromDay(
     }
     const fresh = byTask.get(taskId) ?? new Map<string, SessionWithTask>();
     const sessions = [
-      ...detail.sessions.filter((row) => !fresh.has(row.id) && !inCoveredRange(row.startedAt)),
+      ...detail.sessions.filter((row) => !fresh.has(row.id) && !inCoveredRange(row)),
       ...[...fresh.values()].map(stripTask),
     ].sort(byStartDesc);
     const periodSessions = [
-      ...detail.periodSessions.filter(
-        (row) => !fresh.has(row.id) && !inCoveredRange(row.startedAt),
-      ),
+      ...detail.periodSessions.filter((row) => !fresh.has(row.id) && !inCoveredRange(row)),
       ...fresh.values(),
     ].sort(byStartAsc);
     const running = sessions.find((row) => row.endedAt === null);
@@ -191,7 +190,7 @@ export function reconcileTaskDetail(
 export function refreshHomeFromTask(
   snapshot: UserSnapshot,
   { task, sessions, periodSessions, updatedAt }: TaskDetailSnapshot,
-  period: { from: string; to: string },
+  period: DayRange,
 ) {
   const summary = { id: task.id, title: task.title, projectId: task.projectId };
   const byTime = (a: Session, b: Session) => Date.parse(a.startedAt) - Date.parse(b.startedAt);
@@ -208,17 +207,13 @@ export function refreshHomeFromTask(
   // The task journal is paginated. Only the requested period is complete.
   const latest = new Map(periodSessions.map((row) => [row.id, row]));
   for (const row of sessions) latest.set(row.id, { ...row, task: summary });
-  function refresh(rows: SessionWithTask[], from: string, to: string) {
+  function refresh(rows: SessionWithTask[], range: DayRange) {
     const keep = rows.filter(
       (row) =>
         row.taskId !== task.id ||
-        (!latest.has(row.id) &&
-          row.endedAt !== null &&
-          (row.startedAt < period.from || row.startedAt >= period.to)),
+        (!latest.has(row.id) && row.endedAt !== null && !overlapsPeriod(row, period)),
     );
-    const current = [...latest.values()].filter(
-      (row) => row.startedAt >= from && row.startedAt < to,
-    );
+    const current = [...latest.values()].filter((row) => overlapsPeriod(row, range));
     return [...keep, ...current].sort(byTime);
   }
   return {
@@ -226,8 +221,8 @@ export function refreshHomeFromTask(
     activeSessions: activeSessions.sort(byTime),
     lastDay: day && {
       ...day,
-      weekSessions: refresh(day.weekSessions, day.from, day.to),
-      todaySessions: refresh(day.todaySessions, today.from, today.to),
+      weekSessions: refresh(day.weekSessions, day),
+      todaySessions: refresh(day.todaySessions, today),
     },
   };
 }
@@ -261,8 +256,8 @@ export function applyConfirmation(
   const byTime = (a: Session, b: Session) => Date.parse(a.startedAt) - Date.parse(b.startedAt);
   const replace = (sessions: SessionWithTask[]) =>
     [...sessions.filter((item) => !replaced.has(item.id)), ...rows].sort(byTime);
-  const period = (sessions: SessionWithTask[], from: string, to: string) =>
-    replace(sessions).filter((item) => item.startedAt >= from && item.startedAt < to);
+  const period = (sessions: SessionWithTask[], range: DayRange) =>
+    replace(sessions).filter((item) => overlapsPeriod(item, range));
   const activeSessions = replace(snapshot.activeSessions).filter((item) => item.endedAt === null);
   const runningSessionId = activeSessions.find((item) => item.taskId === taskId)?.id ?? null;
   function updateTask(base: Task, previous: Session[]): Task {
@@ -317,8 +312,8 @@ export function applyConfirmation(
     lastDay: day && {
       ...day,
       updatedAt,
-      weekSessions: period(day.weekSessions, day.from, day.to),
-      todaySessions: period(day.todaySessions, today.from, today.to),
+      weekSessions: period(day.weekSessions, day),
+      todaySessions: period(day.todaySessions, today),
     },
   };
   if (detail) {
