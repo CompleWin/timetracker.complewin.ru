@@ -91,8 +91,13 @@ defineExpose({ showMonth });
           :aria-pressed="day.selected"
           :aria-current="day.today ? 'date' : undefined"
           :disabled="day.future || day.range === null"
-          class="relative grid h-10 w-full min-w-10 place-items-center max-md:h-11 max-md:min-w-11 cursor-pointer rounded-full text-small font-semibold focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-          :class="{ 'bg-primary-soft rounded-none!': day.between }"
+          class="group relative grid h-10 w-full min-w-10 place-items-center max-md:h-11 max-md:min-w-11 cursor-pointer rounded-full text-small font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          :class="[
+            day.selected
+              ? 'focus-visible:outline-none'
+              : 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
+            { 'bg-primary-soft rounded-none!': day.between },
+          ]"
           @click="day.range && emit('select', day.range)"
         >
           <span
@@ -106,7 +111,8 @@ defineExpose({ showMonth });
             :class="[
               end === undefined ? 'size-10 max-md:size-11' : 'size-9',
               {
-                'bg-primary text-white': day.selected,
+                'bg-primary text-white group-focus-visible:outline-2 group-focus-visible:-outline-offset-4 group-focus-visible:outline-white':
+                  day.selected,
                 'border-2 border-primary text-primary': day.today && !day.selected,
                 'border border-line-strong text-fg hover:bg-surface-active':
                   !day.today && !day.selected,

@@ -89,6 +89,21 @@ test("2. открывается текущий месяц, сегодняшни�
   ).toBe(true);
 });
 
+test("13. при открытии календаря через Enter на выбранном дне виден белый контур фокуса", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await pickDay(page).press("Enter");
+
+  const selected = region(page, "Календарь").getByRole("button", { pressed: true });
+  await expect(selected).toBeFocused();
+  const number = textOf(selected, String(localDate().getUTCDate()));
+  await expect(number).toBeVisible();
+  await expect(number).toHaveCSS("outline-style", "solid");
+  await expect(number).toHaveCSS("outline-width", "2px");
+  await expect(number).toHaveCSS("outline-color", "rgb(255, 255, 255)");
+});
+
 test("3. из текущего месяца нельзя перейти в следующий или выбрать завтрашний день", async ({
   page,
 }) => {
