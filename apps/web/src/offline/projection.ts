@@ -1,12 +1,14 @@
 import {
   elapsedSec,
   shiftDay,
+  type DayRange,
   type MessageKey,
   type Project,
   type Session,
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
+import { overlapsPeriod } from "../day-sessions.ts";
 import type {
   CreateQueueRecord,
   EditQueueRecord,
@@ -143,8 +145,7 @@ export function projectPeriodSessions(
   serverSessions: readonly SessionWithTask[],
   records: readonly QueueRecord[],
   tasksById: Map<string, Task>,
-  fromMs: number,
-  toMs: number,
+  period: DayRange | null,
   nowMs: number,
   taskId?: string,
 ): SessionWithTask[] {
@@ -208,7 +209,7 @@ export function projectPeriodSessions(
     }
   }
   return [...map.values()]
-    .filter((session) => inRange(session.startedAt, fromMs, toMs))
+    .filter((session) => period === null || overlapsPeriod(session, period))
     .sort(compareSessionsAsc);
 }
 
@@ -311,11 +312,8 @@ export function collectKnownSessions(
       const filtered = [...detailMap.values()].filter((row) => {
         if (overviewIsNewer && row.endedAt === null) return false;
         if (dayIsNewer && lastDay !== null) {
-          const inWeek = row.startedAt >= lastDay.from && row.startedAt < lastDay.to;
-          const inToday =
-            todayRange !== null &&
-            row.startedAt >= todayRange.from &&
-            row.startedAt < todayRange.to;
+          const inWeek = overlapsPeriod(row, lastDay);
+          const inToday = todayRange !== null && overlapsPeriod(row, todayRange);
           if (inWeek || inToday) return false;
         }
         return true;
@@ -335,14 +333,7 @@ export function collectKnownSessions(
   for (const source of sources) {
     for (const session of source.sessions) merged.set(session.id, session);
   }
-  return projectPeriodSessions(
-    [...merged.values()],
-    records,
-    tasksById,
-    -Infinity,
-    Infinity,
-    nowMs,
-  );
+  return projectPeriodSessions([...merged.values()], records, tasksById, null, nowMs);
 }
 
 export function projectTask(
@@ -475,11 +466,6 @@ function hasRunningForTask(map: Map<string, SessionWithTask>, taskId: string): b
     if (session.taskId === taskId && session.endedAt === null) return true;
   }
   return false;
-}
-
-function inRange(iso: string, fromMs: number, toMs: number): boolean {
-  const atMs = Date.parse(iso);
-  return fromMs <= atMs && atMs < toMs;
 }
 
 function maxIso(left: string, right: string): string {

@@ -156,6 +156,9 @@ export type TaskSessionsQuery = z.infer<typeof taskSessionsQuery>;
 
 export { PERIOD_MAX_SEC as SESSION_PERIOD_MAX_SEC } from "./time.ts";
 
-export const sessionPeriodQuery = periodQuery.safeExtend({ taskId: z.string().optional() });
+export const sessionPeriodQuery = periodQuery.safeExtend({
+  taskId: z.string().optional(),
+  overlap: z.enum(["true", "false"]).optional(),
+});
 
 export type SessionPeriodQuery = z.infer<typeof sessionPeriodQuery>;

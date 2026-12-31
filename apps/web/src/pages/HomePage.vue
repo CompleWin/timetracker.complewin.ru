@@ -31,7 +31,7 @@ import AppFormError from "../components/ui/AppFormError.vue";
 import AppIsland from "../components/ui/AppIsland.vue";
 import AppSkeleton from "../components/ui/AppSkeleton.vue";
 import { isOnline } from "../connection.ts";
-import { secondsByTask, startedIn } from "../day-sessions.ts";
+import { overlapsPeriod, secondsByTask, sessionsForDay } from "../day-sessions.ts";
 import { projectActiveSessions, projectPeriodSessions } from "../offline/projection.ts";
 import { useServerNow } from "../server-clock.ts";
 import { useOfflineStore } from "../stores/offline.ts";
@@ -100,15 +100,13 @@ const running = computed(() =>
   ),
 );
 const weekSessions = computed(() => {
-  const fromMs = Date.parse(summaryDays.value[0]?.from ?? selectedDay.value.from);
-  const toMs = Date.parse(selectedDay.value.to);
+  const from = summaryDays.value[0]?.from ?? selectedDay.value.from;
   return applyLiveNotes(
     projectPeriodSessions(
       serverWeekSessions.value,
       offline.records,
       tasksById.value,
-      fromMs,
-      toMs,
+      { from, to: selectedDay.value.to },
       now.value,
     ),
   );
@@ -119,15 +117,18 @@ const recentTodaySessions = computed(() =>
       serverTodaySessions.value,
       offline.records,
       tasksById.value,
-      Date.parse(today.value.from),
-      Date.parse(today.value.to),
+      today.value,
       now.value,
     ),
   ),
 );
 
-const selectedSessions = computed(() => startedIn(selectedDay.value, weekSessions.value));
-const todaySessions = computed(() => startedIn(today.value, recentTodaySessions.value));
+const selectedSessions = computed(() =>
+  sessionsForDay(selectedDay.value, weekSessions.value, now.value),
+);
+const todaySessions = computed(() =>
+  sessionsForDay(today.value, recentTodaySessions.value, now.value),
+);
 const todaySecByTask = computed(() => secondsByTask(todaySessions.value, now.value));
 const effectiveHiddenGaps = computed(() => [...hiddenGaps.value, ...pendingHiddenGaps.value]);
 const projectsById = computed(
@@ -275,7 +276,8 @@ async function reloadDays(): Promise<boolean> {
     ]);
     if (reloadNumber !== latestDayReload) return false;
     serverWeekSessions.value = sessions;
-    const nextToday = currentSessions ?? startedIn(current, sessions);
+    const nextToday =
+      currentSessions ?? sessions.filter((session) => overlapsPeriod(session, current));
     serverTodaySessions.value = nextToday;
     const nextGaps = [...gaps, ...hiddenGaps.value.slice(hiddenCount)];
     hiddenGaps.value = nextGaps;

@@ -9,7 +9,7 @@ import {
 } from "@stt/shared";
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
-import { startedIn, totalSec } from "../day-sessions.ts";
+import { sessionsForDay, totalSec } from "../day-sessions.ts";
 import { currentLocale } from "../i18n.ts";
 import AppDayBars, { type DayBar } from "./ui/AppDayBars.vue";
 import AppIsland from "./ui/AppIsland.vue";
@@ -27,7 +27,7 @@ const titleId = useId();
 const bars = computed<DayBar[]>(() => {
   const locale = currentLocale();
   return props.days.map((day, index) => {
-    const seconds = totalSec(startedIn(day, props.sessions), props.now);
+    const seconds = totalSec(sessionsForDay(day, props.sessions, props.now), props.now);
     return {
       key: day.from,
       label: Array.from(formatWeekdayShort(day.from, props.timeZone, locale))[0] ?? "",

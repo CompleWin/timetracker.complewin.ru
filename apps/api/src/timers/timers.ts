@@ -4,7 +4,7 @@ import {
   type SessionWithTask,
   type TaskSessionsQuery,
 } from "@stt/shared";
-import { and, asc, desc, eq, gte, isNull, lt, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNull, lt, or, type SQL } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { tasks, timeEntries, timerRuns } from "../db/schema.ts";
 import { notRunning, validationError } from "../http/errors.ts";
@@ -138,13 +138,16 @@ export function listActiveSessions(
 export function listPeriodSessions(
   db: Database,
   userId: string,
-  { from, to, taskId }: SessionPeriodQuery,
+  { from, to, taskId, overlap }: SessionPeriodQuery,
   now: Date,
 ): Promise<SessionWithTask[]> {
+  const start = new Date(from);
   const inPeriod = and(
     eq(timeEntries.userId, userId),
     liveEntries,
-    gte(timeEntries.startedAt, new Date(from)),
+    overlap === "true"
+      ? or(gt(timeEntries.endedAt, start), now > start ? isNull(timeEntries.endedAt) : undefined)
+      : gte(timeEntries.startedAt, start),
     lt(timeEntries.startedAt, new Date(to)),
     taskId === undefined ? undefined : eq(timeEntries.taskId, taskId),
   );

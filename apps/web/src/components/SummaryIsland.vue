@@ -13,7 +13,7 @@ import {
 } from "@stt/shared";
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
-import { projectShares, startedIn, timelineItems, totalSec } from "../day-sessions.ts";
+import { projectShares, sessionsForDay, timelineItems, totalSec } from "../day-sessions.ts";
 import { currentLocale } from "../i18n.ts";
 import { shareClass } from "../project-colors.ts";
 import AppDayBars, { type DayBar } from "./ui/AppDayBars.vue";
@@ -41,7 +41,7 @@ const title = computed(() =>
         date: formatDayMonth(props.day.from, props.timeZone, currentLocale()),
       }),
 );
-const sessions = computed(() => startedIn(props.day, props.weekSessions));
+const sessions = computed(() => sessionsForDay(props.day, props.weekSessions, props.now));
 const daySec = computed(() => totalSec(sessions.value, props.now));
 const total = computed(() => formatDuration(daySec.value, currentLocale()));
 
@@ -59,7 +59,7 @@ const countLine = computed(() => {
 const bars = computed<DayBar[]>(() => {
   const locale = currentLocale();
   return props.days.map((day) => {
-    const seconds = totalSec(startedIn(day, props.weekSessions), props.now);
+    const seconds = totalSec(sessionsForDay(day, props.weekSessions, props.now), props.now);
     return {
       key: day.from,
       label: formatWeekdayShort(day.from, props.timeZone, locale),

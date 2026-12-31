@@ -3,6 +3,7 @@ import {
   elapsedSec,
   formatClock,
   formatDuration,
+  formatTime,
   type Project,
   type SessionWithTask,
 } from "@stt/shared";
@@ -29,7 +30,11 @@ const { t } = useI18n();
 
 const isRunning = computed(() => props.session.endedAt === null);
 
-const range = computed(() => sessionRange(props.session, props.timeZone, currentLocale()));
+const range = computed(() => {
+  const { session, timeZone } = props;
+  if (session.endedAt === null) return sessionRange(session, timeZone, currentLocale());
+  return `${formatTime(session.startedAt, timeZone)}–${formatTime(session.endedAt, timeZone)}`;
+});
 
 const label = computed(() =>
   t("timeline.editSession", { title: props.session.task.title, range: range.value }),
