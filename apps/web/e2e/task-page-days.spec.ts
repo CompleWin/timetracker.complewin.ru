@@ -5,6 +5,7 @@ import {
   afternoonZone,
   dayMonthRu,
   localDateRu,
+  localIso,
   loginInZone,
   shortDateRu,
   weekdayShortRu,
@@ -49,8 +50,16 @@ function dayGroups(): DayGroup[] {
   return [
     { heading: "Сегодня", caption: dayAndWeekday(0), total: "1 ч 5 мин" },
     { heading: "Вчера", caption: dayAndWeekday(1), total: "45 мин" },
-    { heading: dayMonthRu(ZONE, 3), caption: weekdayShortRu(ZONE, 3), total: "1 ч 20 мин" },
+    { heading: dateHeading(3), caption: weekdayShortRu(ZONE, 3), total: "1 ч 20 мин" },
   ];
+}
+
+function dateHeading(daysAgo: number): string {
+  const today = localIso(ZONE, "12:00");
+  const date = localIso(ZONE, "12:00", daysAgo);
+  return date.slice(0, 4) === today.slice(0, 4)
+    ? dayMonthRu(ZONE, daysAgo)
+    : localDateRu(ZONE, date);
 }
 
 function dayAndWeekday(daysAgo: number): string {
