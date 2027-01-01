@@ -7,7 +7,7 @@ import {
   type Project,
   type SessionWithTask,
 } from "@stt/shared";
-import { computed } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { currentLocale } from "../i18n.ts";
 import { sessionRange } from "../session-range.ts";
@@ -15,8 +15,6 @@ import AppPulseDot from "./ui/AppPulseDot.vue";
 import ProjectMarker from "./ui/ProjectMarker.vue";
 
 const RANGE_MIN_HEIGHT_PX = 44;
-const NOTE_MIN_HEIGHT_PX = 62;
-const NOTE_LINE_HEIGHT_PX = 19.5;
 
 const props = defineProps<{
   session: SessionWithTask;
@@ -30,9 +28,19 @@ const emit = defineEmits<{ edit: [] }>();
 const { t } = useI18n();
 
 const isRunning = computed(() => props.session.endedAt === null);
-const noteLines = computed(
-  () => 1 + Math.floor((props.heightPx - NOTE_MIN_HEIGHT_PX) / NOTE_LINE_HEIGHT_PX),
-);
+const noteSpace = useTemplateRef("noteSpace");
+const noteLines = ref(0);
+
+watch(noteSpace, (element, _, onCleanup) => {
+  if (!element) return;
+  const observer = new ResizeObserver(([entry]) => {
+    if (!entry) return;
+    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+    noteLines.value = Math.floor(entry.contentRect.height / lineHeight);
+  });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+});
 
 const range = computed(() => {
   const { session, timeZone } = props;
@@ -61,7 +69,7 @@ const duration = computed(() =>
       isRunning
         ? 'z-10 border-primary bg-surface-island'
         : 'border-transparent bg-surface-page hover:bg-surface-active',
-      heightPx < RANGE_MIN_HEIGHT_PX ? 'justify-center' : 'justify-start py-1',
+      heightPx < RANGE_MIN_HEIGHT_PX ? 'justify-center' : 'justify-start pt-1',
     ]"
     @click="emit('edit')"
   >
@@ -85,11 +93,17 @@ const duration = computed(() =>
       {{ range }}
     </span>
     <span
-      v-if="noteLines > 0 && session.note !== ''"
-      class="line-clamp-(--note-lines) shrink-0 text-meta wrap-anywhere whitespace-pre-wrap text-fg-muted"
-      :style="{ '--note-lines': noteLines }"
+      v-if="heightPx >= RANGE_MIN_HEIGHT_PX && session.note !== ''"
+      ref="noteSpace"
+      class="flex-1 overflow-hidden text-meta text-fg-muted"
     >
-      {{ session.note }}
+      <span
+        v-if="noteLines > 0"
+        class="line-clamp-(--note-lines) wrap-anywhere whitespace-pre-wrap"
+        :style="{ '--note-lines': noteLines }"
+      >
+        {{ session.note }}
+      </span>
     </span>
   </button>
 </template>
