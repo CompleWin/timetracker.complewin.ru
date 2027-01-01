@@ -16,6 +16,7 @@ import ProjectMarker from "./ui/ProjectMarker.vue";
 
 const RANGE_MIN_HEIGHT_PX = 44;
 const NOTE_MIN_HEIGHT_PX = 62;
+const NOTE_LINE_HEIGHT_PX = 19.5;
 
 const props = defineProps<{
   session: SessionWithTask;
@@ -29,6 +30,9 @@ const emit = defineEmits<{ edit: [] }>();
 const { t } = useI18n();
 
 const isRunning = computed(() => props.session.endedAt === null);
+const noteLines = computed(
+  () => 1 + Math.floor((props.heightPx - NOTE_MIN_HEIGHT_PX) / NOTE_LINE_HEIGHT_PX),
+);
 
 const range = computed(() => {
   const { session, timeZone } = props;
@@ -81,8 +85,9 @@ const duration = computed(() =>
       {{ range }}
     </span>
     <span
-      v-if="heightPx >= NOTE_MIN_HEIGHT_PX && session.note !== ''"
-      class="truncate text-meta text-fg-muted"
+      v-if="noteLines > 0 && session.note !== ''"
+      class="line-clamp-(--note-lines) shrink-0 text-meta wrap-anywhere whitespace-pre-wrap text-fg-muted"
+      :style="{ '--note-lines': noteLines }"
     >
       {{ session.note }}
     </span>

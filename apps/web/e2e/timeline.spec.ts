@@ -119,6 +119,30 @@ test("35. в «Хронологии» сегодняшняя дата, блок�
   await expect(sessionBlock(page, "Anki", "16:00–16:30")).toHaveCount(0);
 });
 
+test("1. длинная заметка занимает всю свободную высоту карточки сессии", async ({ page }) => {
+  const task = await createTask(page, { title: "Home tasks" });
+  const note = "Разобрал документы, оплатил счета и составил список покупок. ".repeat(16).trim();
+  await addLocalSession(page, ZONE, task.id, { start: "09:55", end: "12:20", note });
+  await page.goto("/");
+
+  const card = sessionBlock(page, task.title, "09:55–12:20");
+  await card.scrollIntoViewIfNeeded();
+  const { y, height } = await boxOf(card);
+  const { top, bottom, lineHeight } = await textOf(card, note).evaluate((element) => {
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    const bounds = element.getBoundingClientRect();
+    return {
+      top: bounds.top,
+      bottom: Math.min(bounds.bottom, text.getBoundingClientRect().bottom),
+      lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
+    };
+  });
+  expect(bottom - top).toBeGreaterThan(lineHeight);
+  expect(bottom).toBeLessThanOrEqual(y + height);
+  expect(y + height - bottom).toBeLessThan(lineHeight);
+});
+
 test("35. пауза 15 мин между сессиями пропуска не даёт", async ({ page }) => {
   const anki = await createTask(page, { title: "Anki" });
   await addLocalSession(page, ZONE, anki.id, { start: "10:00", end: "10:30" });
