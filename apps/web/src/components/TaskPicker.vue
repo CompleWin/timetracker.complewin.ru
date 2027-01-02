@@ -15,8 +15,9 @@ import {
   type SessionWithTask,
   type Task,
 } from "@stt/shared";
-import { computed, nextTick, onMounted, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { isOnline } from "../connection.ts";
 import { useSessionStore } from "../stores/session.ts";
 import {
   canCreate,
@@ -29,10 +30,11 @@ import {
   recentTasks,
 } from "../task-picker.ts";
 import PickerBranch from "./PickerBranch.vue";
+import PickerPanel from "./PickerPanel.vue";
 import PickerTaskMenu, { type TaskMenuAction, type TaskMenuAnchor } from "./PickerTaskMenu.vue";
 import PickerTaskRow from "./PickerTaskRow.vue";
+import AppButton from "./ui/AppButton.vue";
 import AppKbd from "./ui/AppKbd.vue";
-import { isOnline } from "../connection.ts";
 import AppMenu, { type MenuItem } from "./ui/AppMenu.vue";
 import AppSectionLabel from "./ui/AppSectionLabel.vue";
 
@@ -52,14 +54,14 @@ const props = withDefaults(
     now?: number;
     canAddFromNotion?: boolean;
     listHeight?: number | null;
-    selectionOnly?: boolean;
+    sessionField?: HTMLElement | null;
   }>(),
   {
     running: undefined,
     now: undefined,
     canAddFromNotion: false,
     listHeight: null,
-    selectionOnly: false,
+    sessionField: undefined,
   },
 );
 const emit = defineEmits<{
@@ -91,6 +93,7 @@ const treeLabelId = useId();
 const foundLabelId = useId();
 const createCaptionId = useId();
 
+const selectionOnly = computed(() => props.sessionField !== undefined);
 const branches = computed(() => projectBranches(props.projects, props.tasks));
 const expandedBranches = ref(new Set<string>());
 const projectsById = computed(
@@ -104,10 +107,10 @@ const recent = computed(() =>
 );
 const found = computed(() => foundTasks(props.tasks, props.projects, search.value));
 const showCreate = computed(
-  () => !props.selectionOnly && isOnline.value && canCreate(search.value, found.value),
+  () => !selectionOnly.value && isOnline.value && canCreate(search.value, found.value),
 );
 const target = computed(() => createTarget(props.projects, search.value));
-const runningByTask = computed(() => (props.selectionOnly ? undefined : props.running));
+const runningByTask = computed(() => (selectionOnly.value ? undefined : props.running));
 
 const listStyle = computed(() =>
   props.listHeight === null ? undefined : { maxHeight: `${props.listHeight}px` },
@@ -147,7 +150,13 @@ watch(entries, (current) => {
   if (highlightedIndex.value >= current.length) highlightedIndex.value = 0;
 });
 
-onMounted(() => searchField.value?.focus({ preventScroll: props.selectionOnly }));
+watch(
+  searchField,
+  (field) => field?.focus({ preventScroll: field.autofocus || selectionOnly.value }),
+  {
+    flush: "post",
+  },
+);
 
 function projectOf(task: Task): Project | null {
   return projectsById.value.get(task.projectId ?? "") ?? null;
@@ -165,13 +174,13 @@ function highlight(key: string): void {
 }
 
 function choose(task: Task): void {
-  if (props.selectionOnly) emit("select", task);
+  if (selectionOnly.value) emit("select", task);
   else if (runningByTask.value?.has(task.id)) emit("close");
   else emit("start", task);
 }
 
 function chooseLabel(task: Task): string {
-  if (props.selectionOnly) return t("picker.chooseTask", { title: task.title });
+  if (selectionOnly.value) return t("picker.chooseTask", { title: task.title });
   return t(runningByTask.value?.has(task.id) ? "picker.alreadyRunning" : "timers.startTask", {
     title: task.title,
   });
@@ -201,7 +210,7 @@ function highlightedRow(): Element | null {
 }
 
 function resetListScroll(): void {
-  const scroller = props.selectionOnly ? listWrapper.value : list.value;
+  const scroller = props.listHeight === null ? listWrapper.value : list.value;
   if (!scroller) return;
   scroller.scrollTop = 0;
   const row = highlightedRow();
@@ -223,7 +232,7 @@ function onSearchKeydown(event: KeyboardEvent): void {
     void moveHighlight(event.key === "ArrowDown" ? 1 : -1);
   } else if (event.key === "Enter") {
     event.preventDefault();
-    if (!props.selectionOnly && (event.ctrlKey || event.metaKey)) createFromSearch();
+    if (!selectionOnly.value && (event.ctrlKey || event.metaKey)) createFromSearch();
     else activateHighlighted();
   }
 }
@@ -235,14 +244,14 @@ function onPanelKeydown(event: KeyboardEvent): void {
 }
 
 function openTaskMenu(task: Task, event: MouseEvent, trigger: EventTarget | null): void {
-  if (props.selectionOnly || !isOnline.value || !(trigger instanceof HTMLElement)) return;
+  if (selectionOnly.value || !isOnline.value || !(trigger instanceof HTMLElement)) return;
   event.preventDefault();
   const anchor = { x: event.clientX, y: event.clientY };
   taskMenu.value = { taskId: task.id, anchor, trigger };
 }
 
 function onTaskKeydown(task: Task, event: KeyboardEvent): void {
-  if (props.selectionOnly || !isOnline.value) return;
+  if (selectionOnly.value || !isOnline.value) return;
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
   const trigger = event.currentTarget;
   if (!(trigger instanceof HTMLElement)) return;
@@ -279,13 +288,8 @@ function selectTaskAction(action: TaskMenuAction): void {
 </script>
 
 <template>
-  <div
-    role="region"
-    :aria-label="t('picker.region')"
-    class="overflow-hidden rounded-island border border-line bg-surface-island shadow-popover"
-    @keydown="onPanelKeydown"
-  >
-    <div class="flex gap-2 px-3 pt-3 pb-2.5">
+  <PickerPanel v-slot="{ mobile }" :session-field @close="emit('close')" @keydown="onPanelKeydown">
+    <div class="flex shrink-0 gap-2 px-3 pt-3 pb-2.5 max-md:gap-1">
       <div class="relative min-w-0 flex-1">
         <Search
           :size="17"
@@ -298,9 +302,11 @@ function selectTaskAction(action: TaskMenuAction): void {
           type="text"
           autocomplete="off"
           :aria-label="t('home.search')"
-          :placeholder="t(selectionOnly ? 'picker.findPlaceholder' : 'picker.placeholder')"
+          :autofocus="mobile"
+          :placeholder="
+            t(mobile || selectionOnly ? 'picker.findPlaceholder' : 'picker.placeholder')
+          "
           class="h-12 w-full min-w-0 rounded-full border-2 border-primary bg-transparent pr-4 pl-11 text-input text-ellipsis text-fg placeholder:text-fg-faint"
-          :class="{ 'max-md:pr-3 max-md:placeholder:text-meta': !selectionOnly }"
           @keydown="onSearchKeydown"
         />
       </div>
@@ -313,21 +319,27 @@ function selectTaskAction(action: TaskMenuAction): void {
         tone="outlined"
         :disabled="!isOnline"
       />
+      <AppButton
+        v-if="mobile"
+        variant="quiet-accent"
+        size="sm"
+        class="max-md:px-2"
+        @click="emit('close')"
+      >
+        {{ t("dialog.cancel") }}
+      </AppButton>
     </div>
 
     <div
       ref="listWrapper"
-      :class="
-        selectionOnly
-          ? 'max-h-[min(400px,55vh)] min-h-0 overflow-y-auto overscroll-contain'
-          : 'contents'
-      "
+      class="min-h-0 overflow-y-auto overscroll-contain max-md:flex-1"
+      :class="selectionOnly ? 'md:max-h-[min(400px,55vh)]' : 'md:contents'"
     >
       <div
         v-if="!searching && pinned.length > 0"
         role="group"
         :aria-label="t('picker.pinned')"
-        class="flex flex-wrap gap-2 px-3 pb-2"
+        class="flex flex-wrap gap-2 px-3 pb-2 max-md:gap-y-0 max-md:pb-0"
       >
         <button
           v-for="task in pinned"
@@ -336,7 +348,7 @@ function selectTaskAction(action: TaskMenuAction): void {
           :aria-label="chooseLabel(task)"
           :aria-haspopup="selectionOnly || !isOnline ? undefined : 'menu'"
           :aria-keyshortcuts="selectionOnly || !isOnline ? undefined : 'Shift+F10'"
-          class="inline-flex h-[30px] max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-primary-soft px-3 text-meta text-primary-ink transition-colors duration-150 hover:bg-primary-soft-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="inline-flex h-[30px] max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-primary-soft px-3 text-meta text-primary-ink transition-colors duration-150 hover:bg-primary-soft-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary max-md:relative max-md:my-[7px] max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-[7px]"
           @click="choose(task)"
           @contextmenu="openTaskMenu(task, $event, $event.currentTarget)"
           @keydown="onTaskKeydown(task, $event)"
@@ -349,7 +361,7 @@ function selectTaskAction(action: TaskMenuAction): void {
       <div
         ref="list"
         class="px-2 pb-2"
-        :class="{ 'max-h-[min(400px,55vh)] overflow-y-auto': !selectionOnly }"
+        :class="{ 'md:overflow-y-auto': !selectionOnly }"
         :style="listStyle"
       >
         <template v-if="!searching">
@@ -483,7 +495,10 @@ function selectTaskAction(action: TaskMenuAction): void {
       </div>
     </div>
 
-    <div class="flex items-end gap-x-3 bg-surface-page px-4 py-2.5 text-meta text-fg-subtle">
+    <div
+      v-if="!mobile"
+      class="flex items-end gap-x-3 bg-surface-page px-4 py-2.5 text-meta text-fg-subtle"
+    >
       <div class="flex max-w-[520px] min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
         <span v-if="!selectionOnly">{{ t("picker.hint") }}</span>
         <span v-if="!selectionOnly" class="inline-flex items-center gap-1.5">
@@ -508,5 +523,5 @@ function selectTaskAction(action: TaskMenuAction): void {
       @select="selectTaskAction"
       @close="closeTaskMenu"
     />
-  </div>
+  </PickerPanel>
 </template>

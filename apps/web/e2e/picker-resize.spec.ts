@@ -115,8 +115,11 @@ test("5. у ручки есть имя, title, описание и курсор 
   await expectPx(() => panelWidth(page), PANEL_WIDTH);
   await page.setViewportSize({ width: 768, height: 800 });
   await expect(handle).toBeVisible();
+  await expect(button(pickerRegion(page), "Отмена")).toBeHidden();
   await page.setViewportSize({ width: 767, height: 800 });
   await expect(handle).toBeHidden();
+  await expectBox(pickerRegion(page), { x: 0, y: 0, width: 767, height: 800 });
+  await expect(button(pickerRegion(page), "Отмена")).toBeVisible();
 });
 
 test.describe("перетаскивание ручки", () => {
@@ -269,17 +272,16 @@ test.describe("сохранённый размер и размер окна", ()
     await expectLongList(page, 480);
 
     await page.setViewportSize(PHONE);
-    await expectPx(() => panelWidth(page), 358);
+    await expectBox(pickerRegion(page), { x: 0, y: 0, ...PHONE });
     await expect(resizeHandle(page)).toBeHidden();
     await expectNoHorizontalScroll(page);
     await page.keyboard.press("Escape");
-    const { x, y } = await boxOf(pickerTrigger(page));
+    await expect(pickerTrigger(page)).toBeFocused();
     await openPicker(page);
     await expectPanelOpen(page);
     await expect(taskSearch(page)).toHaveCount(1);
     await expect(taskSearch(page)).toBeFocused();
-    await expectBox(taskSearch(page), { x, y });
-    await expectPx(() => panelWidth(page), 358);
+    await expectBox(pickerRegion(page), { x: 0, y: 0, ...PHONE });
     await expect(resizeHandle(page)).toBeHidden();
     await button(projectTree(page), "Без проекта").click();
     await expectNoHorizontalScroll(page);

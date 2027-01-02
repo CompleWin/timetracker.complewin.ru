@@ -31,7 +31,7 @@ function projectMenu(project: Project): MenuItem[] {
         type="button"
         :aria-expanded="expanded"
         :aria-controls="expanded ? groupId : undefined"
-        class="flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-field px-3 text-left transition-colors duration-150 hover:bg-surface-page focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        class="flex h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-field px-3 text-left transition-colors duration-150 hover:bg-surface-page focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary md:h-10"
         @click="emit('toggle')"
       >
         <ChevronRight
