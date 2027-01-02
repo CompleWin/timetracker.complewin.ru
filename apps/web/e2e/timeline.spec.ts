@@ -119,6 +119,61 @@ test("35. в «Хронологии» сегодняшняя дата, блок�
   await expect(sessionBlock(page, "Anki", "16:00–16:30")).toHaveCount(0);
 });
 
+async function expectNoteFillsCard(
+  card: Locator,
+  note: string,
+  expectedLines?: number,
+): Promise<void> {
+  await card.scrollIntoViewIfNeeded();
+  await card.evaluate(() => document.fonts.ready);
+  await expect(async () => {
+    const { y, height } = await boxOf(card);
+    const { top, bottom, lineHeight } = await textOf(card, note).evaluate((element) => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const bounds = element.getBoundingClientRect();
+      return {
+        top: bounds.top,
+        bottom: Math.min(bounds.bottom, text.getBoundingClientRect().bottom),
+        lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
+      };
+    });
+    expect(bottom - top).toBeGreaterThan(lineHeight);
+    expect(bottom).toBeLessThanOrEqual(y + height);
+    expect(y + height - bottom).toBeLessThan(lineHeight);
+    if (expectedLines !== undefined) {
+      expect((bottom - top) / lineHeight).toBeCloseTo(expectedLines, 1);
+    }
+  }).toPass({ timeout: 5000 });
+}
+
+test("1. длинная заметка занимает всю свободную высоту карточки сессии", async ({ page }) => {
+  const task = await createTask(page, { title: "Home tasks" });
+  const note = "Разобрал документы, оплатил счета и составил список покупок. ".repeat(16).trim();
+  await addLocalSession(page, ZONE, task.id, { start: "09:55", end: "12:20", note });
+  await page.goto("/");
+
+  await expectNoteFillsCard(sessionBlock(page, task.title, "09:55–12:20"), note);
+});
+
+test("1. заметка заполняет карточку при переносе времени на телефоне и после расширения окна", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE_VIEWPORT);
+  const note = "Проверил макет и записал замечания. ".repeat(12).trim();
+  for (const title of ["Макет", "Почта", "План"]) {
+    const task = await createTask(page, { title });
+    await addLocalSession(page, ZONE, task.id, { start: "10:00", end: "12:00", note });
+  }
+  await page.goto("/");
+
+  const card = sessionBlock(page, "Макет", "10:00–12:00");
+  await expectNoteFillsCard(card, note);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expectNoteFillsCard(card, note, 4);
+});
+
 test("35. пауза 15 мин между сессиями пропуска не даёт", async ({ page }) => {
   const anki = await createTask(page, { title: "Anki" });
   await addLocalSession(page, ZONE, anki.id, { start: "10:00", end: "10:30" });
