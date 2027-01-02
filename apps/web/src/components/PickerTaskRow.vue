@@ -71,7 +71,7 @@ function openContext(event: MouseEvent): void {
       :aria-label="chooseLabel"
       :aria-haspopup="selectionOnly || !isOnline ? undefined : 'menu'"
       :aria-keyshortcuts="selectionOnly || !isOnline ? undefined : 'Shift+F10'"
-      class="flex min-h-[42px] min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      class="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary md:min-h-[42px]"
       @click="emit('choose')"
       @keydown="emit('taskKeydown', $event)"
     >

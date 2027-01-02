@@ -20,7 +20,7 @@ import {
   weekdayDateRu,
 } from "./helpers/afternoon.ts";
 import { expectNoHorizontalScroll, PHONE_VIEWPORT } from "./helpers/layout.ts";
-import { boxOf, expectBox, expectPx, listHeight } from "./helpers/picker-size.ts";
+import { boxOf, expectBox, expectPx, listHeight, pickerRegion } from "./helpers/picker-size.ts";
 import {
   button,
   dialog,
@@ -86,8 +86,10 @@ async function openSessionTaskPicker(form: Locator): Promise<Locator> {
   const { y } = await boxOf(taskField);
   await taskField.click();
   await expect(taskField).toBeHidden();
-  const picker = form.getByRole("region", { name: "Выбор задачи", exact: true });
-  await expectBox(picker, { y });
+  const picker = pickerRegion(form.page());
+  const viewport = form.page().viewportSize();
+  if (viewport && viewport.width < 768) await expectBox(picker, { x: 0, y: 0, ...viewport });
+  else await expectBox(picker, { y });
   const search = field(picker, "Поиск задач");
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("");
@@ -600,11 +602,8 @@ test("STT-38. в панели можно выбрать закреплённую
   expect((await activeTimers(page)).map((session) => session.id)).toEqual([running.id]);
 });
 
-for (const [viewport, pickerWidth] of [
-  [{ width: 1280, height: 720 }, 640],
-  [{ width: 390, height: 800 }, 358],
-] as const) {
-  test(`7. при ширине ${viewport.width} px поиск заменяет поле выбора, список прокручивается внутри панели`, async ({
+for (const viewport of [{ width: 1280, height: 720 }, PHONE_VIEWPORT]) {
+  test(`7. при ширине ${viewport.width} px список прокручивается внутри панели, форма остаётся на месте`, async ({
     page,
   }) => {
     test.slow();
@@ -628,32 +627,38 @@ for (const [viewport, pickerWidth] of [
         controls.map(async (control) => ({ control, box: await boxOf(control) })),
       );
       const formScrollHeight = await form.evaluate((element) => element.scrollHeight);
+      const expectFormUnchanged = async (): Promise<void> => {
+        for (const { control, box } of before) await expectBox(control, box);
+        await expectPx(() => form.evaluate((element) => element.scrollHeight), formScrollHeight);
+      };
 
       const picker = await openSessionTaskPicker(form);
-      await expect(textOf(form, "Задача")).toBeVisible();
       await expect(field(picker, "Поиск задач")).toHaveAttribute("placeholder", "Найди задачу");
       await button(group(picker, "Проекты и задачи"), "Без проекта").click();
       await expect(picker).toBeInViewport({ ratio: 1 });
-      await expectBox(picker, { width: pickerWidth, y: taskFieldBox.y });
       const pickerBox = await boxOf(picker);
-      expect(pickerBox.width).toBeGreaterThan(taskFieldBox.width);
-      expect(
-        Math.abs(pickerBox.x + pickerBox.width / 2 - taskFieldBox.x - taskFieldBox.width / 2),
-      ).toBeLessThanOrEqual(1);
-      expect(pickerBox.x).toBeGreaterThanOrEqual(15);
-      expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(viewport.width - 15);
-      for (const { control, box } of before) await expectBox(control, box);
-      await expectPx(() => form.evaluate((element) => element.scrollHeight), formScrollHeight);
-
-      expect(
-        await picker.evaluate(
-          (element, box) => {
-            const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-            return element.contains(hit);
-          },
-          await boxOf(periodField(form)),
-        ),
-      ).toBe(true);
+      if (viewport.width >= 768) {
+        await expect(textOf(form, "Задача")).toBeVisible();
+        await expectBox(picker, { width: 640, y: taskFieldBox.y });
+        expect(pickerBox.width).toBeGreaterThan(taskFieldBox.width);
+        expect(
+          Math.abs(pickerBox.x + pickerBox.width / 2 - taskFieldBox.x - taskFieldBox.width / 2),
+        ).toBeLessThanOrEqual(1);
+        expect(pickerBox.x).toBeGreaterThanOrEqual(15);
+        expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(viewport.width - 15);
+        await expectFormUnchanged();
+        expect(
+          await picker.evaluate(
+            (element, box) => {
+              const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+              return element.contains(hit);
+            },
+            await boxOf(periodField(form)),
+          ),
+        ).toBe(true);
+      } else {
+        await expectBox(picker, { x: 0, y: 0, ...viewport });
+      }
       await expect.poll(() => listHeight(page)).toBeGreaterThan(0);
       const rows = picker.getByRole("button", { name: /^Выбрать задачу: / });
       await expect(rows).toHaveCount(30);
@@ -667,13 +672,20 @@ for (const [viewport, pickerWidth] of [
         .toBe(0);
       await expectNoHorizontalScroll(page);
 
-      if (viewport.width > PHONE_VIEWPORT.width && opener === "Сессия") {
+      if (viewport.width >= 768 && opener === "Сессия") {
         await page.setViewportSize(PHONE_VIEWPORT);
-        await expectBox(picker, { x: 16, width: 358 });
+        await expectBox(picker, { x: 0, y: 0, ...PHONE_VIEWPORT });
         await expect(picker).toBeInViewport({ ratio: 1 });
+        await expect(button(picker, "Отмена")).toBeVisible();
+        await page.setViewportSize(viewport);
+        await expectBox(picker, pickerBox);
+        await expect(button(picker, "Отмена")).toBeHidden();
+        await expect(rows).toHaveCount(30);
       }
       await page.keyboard.press("Escape");
       await expect(taskField).toBeFocused();
+      await expectBox(taskField, taskFieldBox);
+      await expectFormUnchanged();
       await button(form, "Закрыть").click();
       await expect(form).toBeHidden();
     }

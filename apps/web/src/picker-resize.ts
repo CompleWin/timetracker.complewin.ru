@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { fitListHeight, readListHeight, storeListHeight } from "./picker-size.ts";
 
-const DESKTOP_QUERY = "(min-width: 768px)";
+export const DESKTOP_QUERY = "(min-width: 768px)";
 
 export function usePickerResize() {
   const preferredHeight = ref<number | null>(null);

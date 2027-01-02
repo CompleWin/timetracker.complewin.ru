@@ -9,7 +9,7 @@ import {
   type SessionFieldEditedAt,
   type Task,
 } from "@stt/shared";
-import { computed, nextTick, ref, useId, useTemplateRef, watch, type CSSProperties } from "vue";
+import { computed, nextTick, ref, useId, useTemplateRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink } from "vue-router";
 import * as api from "../api.ts";
@@ -43,10 +43,6 @@ export type SessionTask = { id: string; title: string; project: Project | null }
 type TaskPickerData = { tasks: Task[]; projects: Project[]; todaySec: Map<string, number> };
 
 export type SessionRange = { startedAt: string; endedAt: string };
-
-const PICKER_BOTTOM_MARGIN_PX = 8;
-const MAX_PICKER_WIDTH_PX = 640;
-const PICKER_SIDE_MARGIN_PX = 16;
 
 const props = withDefaults(
   defineProps<{
@@ -91,7 +87,6 @@ const boundary = ref<Boundary | null>(null);
 const duration = computed(() => periodDuration(period.value));
 const chosenTaskId = ref(props.chosenTaskId);
 const pickerOpen = ref(false);
-const pickerStyle = ref<CSSProperties>({});
 const pickerField = useTemplateRef("pickerField");
 const taskButton = useTemplateRef("taskButton");
 const errors = ref<SessionFormErrors>({});
@@ -126,53 +121,6 @@ const canSave = computed(
 const endNote = computed(() =>
   isRunning && period.value.endedAt === null ? t("sessions.runningEndHint") : undefined,
 );
-
-watch(pickerOpen, (open, _, onCleanup) => {
-  const dialog = taskButton.value?.closest("dialog");
-  if (!open || !dialog) return;
-  const viewport = window.visualViewport;
-  const observer = new ResizeObserver(placePicker);
-  observer.observe(dialog);
-  dialog.addEventListener("scroll", placePicker);
-  window.addEventListener("resize", placePicker);
-  viewport?.addEventListener("resize", placePicker);
-  viewport?.addEventListener("scroll", placePicker);
-  onCleanup(() => {
-    observer.disconnect();
-    dialog.removeEventListener("scroll", placePicker);
-    window.removeEventListener("resize", placePicker);
-    viewport?.removeEventListener("resize", placePicker);
-    viewport?.removeEventListener("scroll", placePicker);
-  });
-});
-
-function placePicker(): void {
-  const field = taskButton.value?.getBoundingClientRect();
-  if (!field) return;
-  const viewport = window.visualViewport;
-  const viewportLeft = viewport?.offsetLeft ?? 0;
-  const viewportWidth = viewport?.width ?? document.documentElement.clientWidth;
-  const width = Math.max(
-    0,
-    Math.min(MAX_PICKER_WIDTH_PX, viewportWidth - 2 * PICKER_SIDE_MARGIN_PX),
-  );
-  const leftLimit = viewportLeft + PICKER_SIDE_MARGIN_PX;
-  const rightLimit = viewportLeft + viewportWidth - PICKER_SIDE_MARGIN_PX;
-  const centeredLeft = field.left + (field.width - width) / 2;
-  const left = Math.max(leftLimit, Math.min(centeredLeft, rightLimit - width));
-  const viewportBottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
-  pickerStyle.value = {
-    left: `${left}px`,
-    top: `${field.top}px`,
-    width: `${width}px`,
-    maxHeight: `${Math.max(0, viewportBottom - field.top - PICKER_BOTTOM_MARGIN_PX)}px`,
-  };
-}
-
-function openPicker(): void {
-  placePicker();
-  pickerOpen.value = true;
-}
 
 async function closePicker(): Promise<void> {
   pickerOpen.value = false;
@@ -420,7 +368,7 @@ async function remove(): Promise<void> {
             chosenTask === undefined ? 'text-fg-subtle' : 'text-fg',
             { invisible: pickerOpen },
           ]"
-          @click="openPicker"
+          @click="pickerOpen = true"
         >
           <span class="min-w-0 flex-1 truncate">{{ taskLabel }}</span>
           <ChevronDown :size="16" class="text-fg-subtle" aria-hidden="true" />
@@ -431,9 +379,7 @@ async function remove(): Promise<void> {
           :tasks="taskPicker.tasks"
           :projects="taskPicker.projects"
           :today-sec="taskPicker.todaySec"
-          selection-only
-          class="fixed z-10 flex flex-col"
-          :style="pickerStyle"
+          :session-field="taskButton"
           @select="selectTask"
           @close="closePicker"
         />
